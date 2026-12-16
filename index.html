@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>МСК-пересчёт</title>
+<meta name="claude:search" content="Калькулятор пересчёта координат WGS84 в местные системы (МСК) по 7 параметрам. Позволяет создавать системы по общим точкам, показывает параметры Гельмерта, пересчитывает списки точек. Работает как Telegram Mini App.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#fff;--fg:#1c1c1e;--mut:#6b7280;--card:#f3f4f6;--line:#d9dce1;--acc:#2481cc;--accfg:#fff;--bad:#c0392b;--warn:#b7791f;--ok:#1e8449}
+@media (prefers-color-scheme:dark){:root{--bg:#18191b;--fg:#ececec;--mut:#9aa0a6;--card:#242628;--line:#3a3d40;--acc:#4ea4ea;--accfg:#08131c;--bad:#ef6b5b;--warn:#e0b050;--ok:#5fc27f}}
+:root{--bg:var(--tg-theme-bg-color,var(--bg));--fg:var(--tg-theme-text-color,var(--fg));--mut:var(--tg-theme-hint-color,var(--mut));--card:var(--tg-theme-secondary-bg-color,var(--card));--acc:var(--tg-theme-button-color,var(--acc));--accfg:var(--tg-theme-button-text-color,var(--accfg))}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{padding:env(safe-area-inset-top,0) 12px calc(env(safe-area-inset-bottom,0) + 24px);max-width:760px;margin:0 auto}
+h1{font-size:18px;margin:14px 0 8px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+select,input[type=text],textarea{width:100%;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:9px 10px;font:inherit}
+textarea{min-height:110px;font:13px/1.35 ui-monospace,Menlo,Consolas,monospace;resize:vertical;white-space:pre}
+button,label.btn{background:var(--acc);color:var(--accfg);border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer}
+button.sec,label.btn.sec{background:var(--card);color:var(--fg);border:1px solid var(--line)}
+button.del{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+input[type=file]{display:none}
+nav{display:flex;gap:6px;overflow-x:auto;margin:8px 0;padding-bottom:2px}
+nav button{flex:1 0 auto;background:var(--card);color:var(--fg);border:1px solid var(--line);font-weight:500}
+nav button.on{background:var(--acc);color:var(--accfg);border-color:var(--acc);font-weight:700}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0}
+.mut{color:var(--mut);font-size:13px}.bad{color:var(--bad)}.warn{color:var(--warn)}.ok{color:var(--ok)}
+table{width:100%;border-collapse:collapse}td{padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+td.n{text-align:right;font-family:ui-monospace,Menlo,Consolas,monospace;white-space:nowrap}
+pre{white-space:pre-wrap;font:12.5px/1.4 ui-monospace,Menlo,Consolas,monospace;margin:6px 0}
+.sys{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h2{font-size:15px;margin:12px 0 4px}
+</style>
+</head>
+<body>
+<h1>Пересчёт WGS84 → местная система</h1>
+<div class="row"><select id="sel"></select></div>
+<div id="status" class="mut"></div>
+<nav>
+  <button data-t="conv" class="on">Пересчёт</button>
+  <button data-t="par">7 параметров</button>
+  <button data-t="new">Новая система</button>
+  <button data-t="sys">Системы</button>
+</nav>
+
+<section id="conv" class="on">
+  <div class="mut">Точки WGS84: <b>метка&nbsp;lon&nbsp;lat&nbsp;H</b> (градусы, H эллипсоидальная). Разделитель: пробел, таб, «;» или запятая.</div>
+  <textarea id="in" placeholder="P1 29.5133 51.7971 210.0&#10;P2 29.5150 51.8000 209.9"></textarea>
+  <div class="row"><label class="btn sec">Загрузить файл<input type="file" id="inf" accept=".txt,.csv,.xyz,.pts,text/*"></label>
+  <button id="go">Пересчитать</button></div>
+  <div id="warn"></div>
+  <textarea id="out" readonly placeholder="Результат: метка  x  y  H"></textarea>
+  <div class="row"><button class="sec" id="cp">Копировать</button><button class="sec" id="dl">Скачать .txt</button></div>
+</section>
+
+<section id="par">
+  <div id="parbox" class="card"></div>
+  <div class="row"><button class="sec" id="cpar">Копировать параметры</button></div>
+</section>
+
+<section id="new">
+  <div class="mut">Пришлите одни и те же точки в WGS84 (<b>метка lon lat H</b>) и в местной системе (<b>метка x y H</b>). Нужно минимум 4 общих точки, лучше 6 и больше, не на одной линии.</div>
+  <h2>Имя системы (латиница, цифры, _ -)</h2>
+  <input type="text" id="nm" placeholder="например narovlya" autocapitalize="off" autocomplete="off">
+  <h2>1. Точки в WGS84</h2>
+  <textarea id="nw"></textarea>
+  <div class="row"><label class="btn sec">Файл WGS84<input type="file" id="nwf" accept=".txt,.csv,text/*"></label></div>
+  <h2>2. Те же точки в местной системе</h2>
+  <textarea id="nl"></textarea>
+  <div class="row"><label class="btn sec">Файл МСК<input type="file" id="nlf" accept=".txt,.csv,text/*"></label></div>
+  <div class="row"><button id="calc">Рассчитать и сохранить</button></div>
+  <div id="newres"></div>
+  <div class="row" id="resrow" style="display:none"><button class="sec" id="cres">Копировать остатки (мм)</button></div>
+</section>
+
+<section id="sys">
+  <div id="syslist"></div>
+  <div class="row"><label class="btn sec">Импорт системы (.json)<input type="file" id="imp" accept=".json,application/json"></label></div>
+  <div class="mut">Файл .json совместим с Python-ботом. Системы сохраняются в облаке Telegram (в Mini App) и в памяти браузера этого устройства; делайте экспорт как резервную копию.</div>
+</section>
+
+<script>
+// ===== Математика: WGS84 -> ENU (центроид) -> 3D-подобие (7 параметров) -> МСК =====
+const A_WGS = 6378137.0, F_WGS = 1 / 298.257223563, E2 = F_WGS * (2 - F_WGS);
+const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
+
+function geo2ecef(lon, lat, h) {
+  const lo = rad(lon), la = rad(lat), n = A_WGS / Math.sqrt(1 - E2 * Math.sin(la) ** 2);
+  return [(n + h) * Math.cos(la) * Math.cos(lo), (n + h) * Math.cos(la) * Math.sin(lo), (n * (1 - E2) + h) * Math.sin(la)];
+}
+function ecef2geo(x, y, z) {
+  const lon = Math.atan2(y, x), p = Math.hypot(x, y);
+  let lat = Math.atan2(z, p * (1 - E2)), h = 0;
+  for (let i = 0; i < 10; i++) {
+    const n = A_WGS / Math.sqrt(1 - E2 * Math.sin(lat) ** 2);
+    h = p / Math.cos(lat) - n;
+    lat = Math.atan2(z, p * (1 - E2 * n / (n + h)));
+  }
+  return [deg(lon), deg(lat), h];
+}
+function enuMatrix(lon0, lat0) {
+  const lo = rad(lon0), la = rad(lat0);
+  return [[-Math.sin(lo), Math.cos(lo), 0],
+          [-Math.sin(la) * Math.cos(lo), -Math.sin(la) * Math.sin(lo), Math.cos(la)],
+          [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)]];
+}
+const mulMV = (M, v) => [M[0][0]*v[0]+M[0][1]*v[1]+M[0][2]*v[2], M[1][0]*v[0]+M[1][1]*v[1]+M[1][2]*v[2], M[2][0]*v[0]+M[2][1]*v[1]+M[2][2]*v[2]];
+function toENU(xyz, o, lon0, lat0, M) {
+  M = M || enuMatrix(lon0, lat0);
+  const S = mulMV(M, [xyz[0]-o[0], xyz[1]-o[1], xyz[2]-o[2]]);
+  const rm = A_WGS / Math.sqrt(1 - E2 * Math.sin(rad(lat0)) ** 2);
+  S[2] += (S[0]*S[0] + S[1]*S[1]) / (2 * rm);   // поправка за кривизну
+  return S;
+}
+
+// Якоби для симметричной 4x4: возвращает собственный вектор наибольшего собственного значения
+function jacobiMaxEigvec(N) {
+  const n = 4, a = N.map(r => r.slice()), v = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  for (let sweep = 0; sweep < 100; sweep++) {
+    let off = 0;
+    for (let i = 0; i < n; i++) for (let j = i+1; j < n; j++) off += a[i][j] ** 2;
+    if (off < 1e-30) break;
+    for (let p = 0; p < n-1; p++) for (let q = p+1; q < n; q++) {
+      if (Math.abs(a[p][q]) < 1e-300) continue;
+      const th = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+      const t = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th*th + 1));
+      const c = 1 / Math.sqrt(t*t + 1), s = t * c;
+      for (let k = 0; k < n; k++) { const akp = a[k][p], akq = a[k][q]; a[k][p] = c*akp - s*akq; a[k][q] = s*akp + c*akq; }
+      for (let k = 0; k < n; k++) { const apk = a[p][k], aqk = a[q][k]; a[p][k] = c*apk - s*aqk; a[q][k] = s*apk + c*aqk; }
+      for (let k = 0; k < n; k++) { const vkp = v[k][p], vkq = v[k][q]; v[k][p] = c*vkp - s*vkq; v[k][q] = s*vkp + c*vkq; }
+    }
+  }
+  let best = 0; for (let i = 1; i < n; i++) if (a[i][i] > a[best][best]) best = i;
+  return [v[0][best], v[1][best], v[2][best], v[3][best]];
+}
+function quat2mat(q) {
+  const [w, x, y, z] = q;
+  return [[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],
+          [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],
+          [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]];
+}
+
+// wgs: [[lon,lat,H],...], loc: [[x,y,H],...]
+function fit(wgs, loc) {
+  const n = wgs.length;
+  const mean = arr => [0,1,2].map(k => arr.reduce((s, r) => s + r[k], 0) / arr.length);
+  const lon0 = mean(wgs)[0], lat0 = mean(wgs)[1];
+  const X = wgs.map(r => geo2ecef(r[0], r[1], r[2]));
+  const o = mean(X), M0 = enuMatrix(lon0, lat0);
+  const S = X.map(x => toENU(x, o, lon0, lat0, M0));
+  const cs = mean(S), cd = mean(loc);
+  const a = S.map(r => [r[0]-cs[0], r[1]-cs[1], r[2]-cs[2]]);
+  const b = loc.map(r => [r[0]-cd[0], r[1]-cd[1], r[2]-cd[2]]);
+  const H = [[0,0,0],[0,0,0],[0,0,0]];
+  for (let i = 0; i < n; i++) for (let p = 0; p < 3; p++) for (let q = 0; q < 3; q++) H[p][q] += a[i][p] * b[i][q];
+  const [Sxx,Sxy,Sxz] = H[0], [Syx,Syy,Syz] = H[1], [Szx,Szy,Szz] = H[2];
+  const N = [[Sxx+Syy+Szz, Syz-Szy, Szx-Sxz, Sxy-Syx],
+             [Syz-Szy, Sxx-Syy-Szz, Sxy+Syx, Szx+Sxz],
+             [Szx-Sxz, Sxy+Syx, -Sxx+Syy-Szz, Syz+Szy],
+             [Sxy-Syx, Szx+Sxz, Syz+Szy, -Sxx-Syy+Szz]];
+  let q = jacobiMaxEigvec(N); if (q[0] < 0) q = q.map(v => -v);
+  const R = quat2mat(q);
+  let num = 0, den = 0;
+  for (let i = 0; i < n; i++) { const ra = mulMV(R, a[i]); num += ra[0]*b[i][0] + ra[1]*b[i][1] + ra[2]*b[i][2]; den += a[i][0]**2 + a[i][1]**2 + a[i][2]**2; }
+  const s = num / den;
+  const p = { mode: "7p", lon0, lat0, origin_ecef: o, s, R, c_src: cs, c_dst: cd, n_points: n };
+  const res = S.map((r, i) => { const t = applyENU(p, r); return [loc[i][0]-t[0], loc[i][1]-t[1], loc[i][2]-t[2]]; });
+  const h = res.map(r => Math.hypot(r[0], r[1]));
+  const rms = arr => Math.sqrt(arr.reduce((s, v) => s + v*v, 0) / arr.length);
+  const ptp = k => Math.max(...S.map(r => r[k])) - Math.min(...S.map(r => r[k]));
+  p.stats = { rms_plan_mm: rms(h)*1e3, rms_h_mm: rms(res.map(r => r[2]))*1e3,
+              max_plan_mm: Math.max(...h)*1e3, max_h_mm: Math.max(...res.map(r => Math.abs(r[2])))*1e3,
+              extent_m: [ptp(0), ptp(1), ptp(2)] };
+  return { p, res, h };
+}
+function applyENU(p, S) {
+  const t = mulMV(p.R, [S[0]-p.c_src[0], S[1]-p.c_src[1], S[2]-p.c_src[2]]);
+  return [p.s*t[0]+p.c_dst[0], p.s*t[1]+p.c_dst[1], p.s*t[2]+p.c_dst[2]];
+}
+function wgsToLocal(p, lon, lat, h) {
+  return applyENU(p, toENU(geo2ecef(lon, lat, h), p.origin_ecef, p.lon0, p.lat0));
+}
+function distKm(p, lon, lat) {
+  const dx = (lon - p.lon0) * 111.32 * Math.cos(rad(p.lat0)), dy = (lat - p.lat0) * 111.2;
+  return Math.hypot(dx, dy);
+}
+function sevenParams(p) {
+  const R = p.R, s = p.s;
+  const Rc = mulMV(R, p.c_src);
+  const T = [p.c_dst[0]-s*Rc[0], p.c_dst[1]-s*Rc[1], p.c_dst[2]-s*Rc[2]];
+  const phi = -Math.asin(R[2][0]), om = Math.atan2(R[2][1], R[2][2]), ka = Math.atan2(R[1][0], R[0][0]);
+  const [L0, B0, H0] = ecef2geo(...p.origin_ecef), ar = 180 / Math.PI * 3600;
+  return { B0, L0, H0, T, om_as: om*ar, phi_as: phi*ar, ka_as: ka*ar, ka_deg: deg(ka), ppm: (s-1)*1e6, s };
+}
+
+// ===== Разбор точек =====
+function parsePoints(text) {
+  const rows = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    let t;
+    if (/[\t;]/.test(line)) t = line.split(/[\t;]+/);
+    else if (/\s/.test(line)) t = line.split(/\s+/);
+    else t = line.split(",");
+    t = t.map(x => x.trim()).filter(x => x !== "");
+    if (t.length < 3) continue;
+    const nums = t.slice(-3).map(x => Number(x.replace(",", ".")));
+    if (nums.some(v => !isFinite(v))) continue;   // заголовок
+    rows.push({ label: t.length > 3 ? t[0] : String(rows.length + 1), v: nums });
+  }
+  return rows;
+}
+function matchPoints(w, l) {
+  const wm = new Map(w.map(r => [r.label, r.v])), lm = new Map(l.map(r => [r.label, r.v]));
+  const keys = [...wm.keys()].filter(k => lm.has(k));
+  if (keys.length >= 3) return { keys, W: keys.map(k => wm.get(k)), L: keys.map(k => lm.get(k)), how: `по меткам: ${keys.length}` };
+  if (w.length === l.length && w.length > 0) return { keys: w.map(r => r.label), W: w.map(r => r.v), L: l.map(r => r.v), how: `по порядку строк: ${w.length} (метки не совпали)` };
+  return null;
+}
+
+// ===== Хранилище: облако Telegram (если доступно) + localStorage =====
+const TG = window.Telegram && window.Telegram.WebApp;
+try { if (TG) { TG.ready(); TG.expand(); } } catch (e) {}
+const cloudOK = !!(TG && TG.initData && TG.isVersionAtLeast && TG.isVersionAtLeast("6.9") && TG.CloudStorage);
+const LS = "msk_systems_v1";
+let systems = {}, current = "", cloudNote = "";
+const NAME_RE = /^[A-Za-z0-9_-]{1,60}$/;
+
+function cloud(method, ...args) {
+  return new Promise((res, rej) => {
+    const t = setTimeout(() => rej(new Error("timeout")), 4000);
+    TG.CloudStorage[method](...args, (err, val) => { clearTimeout(t); err ? rej(new Error(String(err))) : res(val); });
+  });
+}
+function lsSave() { try { localStorage.setItem(LS, JSON.stringify({ systems, current })); } catch (e) {} }
+async function loadAll() {
+  try { const d = JSON.parse(localStorage.getItem(LS) || "{}"); systems = d.systems || {}; current = d.current || ""; } catch (e) {}
+  if (cloudOK) {
+    try {
+      const keys = (await cloud("getKeys")).filter(k => k.startsWith("s_"));
+      if (keys.length) {
+        const items = await cloud("getItems", keys);
+        for (const k of keys) { try { const o = JSON.parse(items[k]); if (o && o.p) systems[o.name] = o.p; } catch (e) {} }
+      }
+      const cur = await cloud("getItem", "cur"); if (cur && systems[cur]) current = cur;
+      cloudNote = "облако Telegram подключено";
+    } catch (e) { cloudNote = "облако Telegram недоступно, данные только на этом устройстве"; }
+  } else cloudNote = "вне Telegram: данные хранятся только в этом браузере";
+  if (!systems[current]) current = Object.keys(systems).sort()[0] || "";
+  lsSave();
+}
+async function saveSystem(name, p) {
+  systems[name] = p; current = name; lsSave();
+  if (cloudOK) {
+    const val = JSON.stringify({ name, p });
+    if (val.length > 4000) return "система не поместилась в облако Telegram (лимит 4 КБ), сохранена только на устройстве";
+    try { await cloud("setItem", "s_" + name, val); await cloud("setItem", "cur", name); }
+    catch (e) { return "не удалось записать в облако Telegram: " + e.message; }
+  }
+  return "";
+}
+async function removeSystem(name) {
+  delete systems[name]; if (current === name) current = Object.keys(systems).sort()[0] || ""; lsSave();
+  if (cloudOK) { try { await cloud("removeItem", "s_" + name); } catch (e) {} }
+}
+async function setCurrent(name) { current = name; lsSave(); if (cloudOK) { try { await cloud("setItem", "cur", name); } catch (e) {} } }
+
+// ===== Вспомогательное =====
+const $ = id => document.getElementById(id);
+const fmt = (v, d) => v.toFixed(d);
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function readFile(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const buf = new Uint8Array(r.result);
+      try { res(new TextDecoder("utf-8", { fatal: true }).decode(buf)); }
+      catch (e) { res(new TextDecoder("windows-1251").decode(buf)); }
+    };
+    r.onerror = () => rej(r.error); r.readAsArrayBuffer(file);
+  });
+}
+function download(name, text) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+async function copy(text, btn) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); try { document.execCommand("copy"); } catch (e2) {} t.remove(); }
+  if (btn) { const o = btn.textContent; btn.textContent = "Скопировано"; setTimeout(() => btn.textContent = o, 1200); }
+}
+function validate(p) {
+  const ok = p && typeof p === "object" && ["mode","lon0","lat0","origin_ecef","s","R","c_src","c_dst","n_points","stats"].every(k => k in p);
+  if (!ok) throw new Error("не хватает полей параметров");
+  if (!Array.isArray(p.R) || p.R.length !== 3 || p.R.some(r => !Array.isArray(r) || r.length !== 3) || !Array.isArray(p.origin_ecef) || p.origin_ecef.length !== 3) throw new Error("неверная размерность R / origin_ecef");
+  if (!(p.lon0 > 20 && p.lon0 < 35 && p.lat0 > 50 && p.lat0 < 57)) throw new Error("центр системы вне Беларуси");
+  return p;
+}
+
+// ===== Отрисовка =====
+function renderSel() {
+  const names = Object.keys(systems).sort();
+  $("sel").innerHTML = names.length ? names.map(n => `<option value="${esc(n)}"${n === current ? " selected" : ""}>${esc(n)}</option>`).join("") : `<option value="">— систем нет —</option>`;
+  const p = systems[current];
+  $("status").innerHTML = (p ? `Точек в расчёте: ${p.n_points}, СКО ${fmt(p.stats.rms_plan_mm, 1)} мм (план), ${fmt(p.stats.rms_h_mm, 1)} мм (H). ` : "Добавьте систему: вкладка «Новая система» или «Системы» → импорт. ") + `<span class="mut">(${esc(cloudNote)})</span>`;
+  renderParams(); renderSysList();
+}
+function paramsText(name, p) {
+  const q = sevenParams(p);
+  return [`7 параметров: ${name}`, `Исходная система: WGS84 (B, L, H эллипсоидальная)`,
+    `Начало локальной системы O (ENU): B0 = ${fmt(q.B0, 9)}°, L0 = ${fmt(q.L0, 9)}°, H0 = ${fmt(q.H0, 4)} м`, "",
+    `ΔX = ${fmt(q.T[0], 4)} м`, `ΔY = ${fmt(q.T[1], 4)} м`, `ΔH = ${fmt(q.T[2], 4)} м`,
+    `ωx = ${q.om_as >= 0 ? "+" : ""}${fmt(q.om_as, 4)}″`, `ωy = ${q.phi_as >= 0 ? "+" : ""}${fmt(q.phi_as, 4)}″`,
+    `ωz = ${q.ka_as >= 0 ? "+" : ""}${fmt(q.ka_as, 4)}″ (${q.ka_deg >= 0 ? "+" : ""}${fmt(q.ka_deg, 6)}°)`,
+    `m  = ${q.ppm >= 0 ? "+" : ""}${fmt(q.ppm, 4)} ppm (масштаб ${fmt(q.s, 9)})`, "",
+    "Модель: p_лок = ΔT + (1+m)·Rz(ωz)·Ry(ωy)·Rx(ωx)·p_ENU,",
+    "p_ENU — ENU-координаты точки от O (U дополнительно +(E²+N²)/2R — поправка за кривизну).",
+    "ΔT ≈ координаты точки O в местной системе. Углы — активные повороты; ωz не мал, малоугловое приближение недопустимо.",
+    `Точек: ${p.n_points}, СКО ${fmt(p.stats.rms_plan_mm, 1)} мм (план), ${fmt(p.stats.rms_h_mm, 1)} мм (H)`].join("\n");
+}
+function renderParams() {
+  const p = systems[current];
+  if (!p) { $("parbox").innerHTML = `<span class="mut">Выберите или создайте систему.</span>`; return; }
+  const q = sevenParams(p), sg = v => (v >= 0 ? "+" : "") ;
+  const rows = [["B0 (начало O)", fmt(q.B0, 9) + "°"], ["L0 (начало O)", fmt(q.L0, 9) + "°"], ["H0 (начало O)", fmt(q.H0, 4) + " м"],
+    ["ΔX", fmt(q.T[0], 4) + " м"], ["ΔY", fmt(q.T[1], 4) + " м"], ["ΔH", fmt(q.T[2], 4) + " м"],
+    ["ωx", sg(q.om_as) + fmt(q.om_as, 4) + "″"], ["ωy", sg(q.phi_as) + fmt(q.phi_as, 4) + "″"],
+    ["ωz", sg(q.ka_as) + fmt(q.ka_as, 4) + "″ (" + sg(q.ka_deg) + fmt(q.ka_deg, 6) + "°)"],
+    ["m", sg(q.ppm) + fmt(q.ppm, 4) + " ppm"]];
+  $("parbox").innerHTML = `<b>${esc(current)}</b><table>${rows.map(r => `<tr><td>${r[0]}</td><td class="n">${r[1]}</td></tr>`).join("")}</table>
+  <div class="mut" style="margin-top:8px">p_лок = ΔT + (1+m)·Rz(ωz)·Ry(ωy)·Rx(ωx)·p_ENU. p_ENU — ENU от точки O, U с поправкой +(E²+N²)/2R за кривизну. ΔT ≈ координаты O в местной системе. Углы — активные повороты; ωz не мал, малоугловое приближение недопустимо.</div>`;
+}
+function renderSysList() {
+  const names = Object.keys(systems).sort();
+  $("syslist").innerHTML = names.length ? names.map(n => { const p = systems[n];
+    return `<div class="card sys"><div><b>${esc(n)}</b>${n === current ? " ▶" : ""}<div class="mut">${p.n_points} точек, СКО ${fmt(p.stats.rms_plan_mm, 1)} / ${fmt(p.stats.rms_h_mm, 1)} мм</div></div>
+    <div class="row" style="margin:0"><button class="sec" data-a="use" data-n="${esc(n)}">Выбрать</button><button class="sec" data-a="exp" data-n="${esc(n)}">Экспорт</button><button class="del" data-a="del" data-n="${esc(n)}">Удалить</button></div></div>`; }).join("")
+    : `<div class="mut">Пока нет систем.</div>`;
+}
+
+// ===== Действия =====
+function convert() {
+  const p = systems[current], warn = $("warn"); warn.innerHTML = ""; $("out").value = "";
+  if (!p) { warn.innerHTML = `<div class="bad">Сначала выберите или создайте систему.</div>`; return; }
+  const rows = parsePoints($("in").value);
+  if (!rows.length) { warn.innerHTML = `<div class="bad">Не нашёл точек. Формат: метка lon lat H</div>`; return; }
+  if (Math.min(...rows.map(r => r.v[0])) > 45) { warn.innerHTML = `<div class="bad">Похоже, колонки перепутаны: ожидаю lon lat H (долгота первой).</div>`; return; }
+  const d = rows.map(r => distKm(p, r.v[0], r.v[1]));
+  if (Math.max(...d) > 50) { warn.innerHTML = `<div class="bad">Есть точки дальше 50 км от центра системы — пересчёт не имеет смысла. Проверьте систему и данные.</div>`; return; }
+  $("out").value = rows.map(r => { const o = wgsToLocal(p, ...r.v); return `${r.label}\t${fmt(o[0], 3)}\t${fmt(o[1], 3)}\t${fmt(o[2], 3)}`; }).join("\n") + "\n";
+  const far = d.filter(x => x > 5).length;
+  warn.innerHTML = `<div class="ok">Пересчитано точек: ${rows.length}</div>` + (far ? `<div class="warn">⚠ ${far} точек дальше 5 км от объекта — экстраполяция, точность не гарантируется.</div>` : "");
+}
+let lastRes = "";
+async function calcNew() {
+  const box = $("newres"); box.innerHTML = ""; $("resrow").style.display = "none";
+  const name = $("nm").value.trim();
+  if (!NAME_RE.test(name)) { box.innerHTML = `<div class="bad">Имя: латиница, цифры, _ или -, до 60 символов.</div>`; return; }
+  const w = parsePoints($("nw").value), l = parsePoints($("nl").value);
+  if (!w.length || !l.length) { box.innerHTML = `<div class="bad">Не удалось разобрать точки в одном из полей.</div>`; return; }
+  const m = matchPoints(w, l);
+  if (!m) { box.innerHTML = `<div class="bad">Метки не совпали и число строк разное.</div>`; return; }
+  if (m.W.length < 4) { box.innerHTML = `<div class="bad">Нужно минимум 4 общих точки (лучше 6+).</div>`; return; }
+  if (Math.min(...m.W.map(r => r[0])) > 45) { box.innerHTML = `<div class="bad">В поле WGS84 колонки перепутаны: ожидаю lon lat H.</div>`; return; }
+  const { p, res, h } = fit(m.W, m.L);
+  try { validate(p); } catch (e) { box.innerHTML = `<div class="bad">Результат вне допустимой области: ${esc(e.message)}. Проверьте, что в WGS84 указаны lon lat (градусы).</div>`; return; }
+  const note = await saveSystem(name, p);
+  const idx = h.map((v, i) => i).sort((a, b) => h[b] - h[a]).slice(0, 3);
+  let warn = ""; const ex = p.stats.extent_m;
+  if (m.W.length < 6) warn += `<div class="warn">⚠ Мало точек: параметры слабо определены.</div>`;
+  if (Math.min(ex[0], ex[1]) < 0.2 * Math.max(ex[0], ex[1])) warn += `<div class="warn">⚠ Точки вытянуты почти в линию: поворот и наклоны определены слабо, добавьте точки в стороне от оси.</div>`;
+  if (note) warn += `<div class="warn">⚠ ${esc(note)}</div>`;
+  lastRes = m.keys.map((k, i) => `${k}\t${fmt(res[i][0]*1000, 1)}\t${fmt(res[i][1]*1000, 1)}\t${fmt(res[i][2]*1000, 1)}`).join("\n");
+  box.innerHTML = `<div class="card"><b class="ok">Система «${esc(name)}» сохранена</b> (${m.how})<br>
+   Масштаб: ${fmt((p.s - 1) * 1e6, 1)} ppm<br>СКО в плане ${fmt(p.stats.rms_plan_mm, 1)} мм (max ${fmt(p.stats.max_plan_mm, 1)}), по высоте ${fmt(p.stats.rms_h_mm, 1)} мм (max ${fmt(p.stats.max_h_mm, 1)})<br>
+   Размер объекта: ${fmt(ex[0], 0)} × ${fmt(ex[1], 0)} м<br>Худшие точки: ${idx.map(i => `${esc(m.keys[i])} (${fmt(h[i]*1000, 0)} мм)`).join(", ")}</div>${warn}`;
+  $("resrow").style.display = "flex"; renderSel();
+}
+
+// ===== События =====
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.t));
+});
+$("sel").onchange = async e => { await setCurrent(e.target.value); renderSel(); };
+$("go").onclick = convert;
+$("cp").onclick = e => copy($("out").value, e.target);
+$("dl").onclick = () => $("out").value && download((current || "msk") + "_result.txt", $("out").value);
+$("cpar").onclick = e => systems[current] && copy(paramsText(current, systems[current]), e.target);
+$("calc").onclick = calcNew;
+$("cres").onclick = e => copy(lastRes, e.target);
+for (const [fid, tid] of [["inf", "in"], ["nwf", "nw"], ["nlf", "nl"]])
+  $(fid).onchange = async e => { const f = e.target.files[0]; if (f) $(tid).value = await readFile(f); e.target.value = ""; };
+$("imp").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  try {
+    const p = validate(JSON.parse(await readFile(f)));
+    let name = f.name.replace(/\.json$/i, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60) || "system";
+    const n = await saveSystem(name, p); renderSel(); if (n) alert(n);
+  } catch (err) { alert("Файл не принят: " + err.message); }
+};
+$("syslist").onclick = async e => {
+  const b = e.target.closest("button"); if (!b) return; const n = b.dataset.n;
+  if (b.dataset.a === "use") { await setCurrent(n); renderSel(); }
+  else if (b.dataset.a === "exp") download(n + ".json", JSON.stringify(systems[n], null, 1));
+  else if (b.dataset.a === "del") { if (confirm(`Удалить систему «${n}»?`)) { await removeSystem(n); renderSel(); } }
+};
+loadAll().then(renderSel);
+
+</script>
+</body>
+</html>

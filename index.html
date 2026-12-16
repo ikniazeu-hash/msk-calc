@@ -32,6 +32,9 @@ td.n{text-align:right;font-family:ui-monospace,Menlo,Consolas,monospace;white-sp
 pre{white-space:pre-wrap;font:12.5px/1.4 ui-monospace,Menlo,Consolas,monospace;margin:6px 0}
 .sys{display:flex;justify-content:space-between;align-items:center;gap:8px}
 h2{font-size:15px;margin:12px 0 4px}
+#dlg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);align-items:center;justify-content:center;padding:12px;z-index:10}
+#dlg .box{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:14px;padding:12px;width:100%;max-width:700px;max-height:92vh;overflow:auto}
+#dlg textarea{height:42vh}
 </style>
 </head>
 <body>
@@ -83,6 +86,13 @@ h2{font-size:15px;margin:12px 0 4px}
   </div>
   <div class="mut"><b>Встроенные</b> системы подгружаются из файла <code>systems.json</code> рядом со страницей и доступны на любом устройстве. <b>Локальные</b> хранятся только в этом браузере. Чтобы сделать систему встроенной: создайте её, нажмите «Скачать systems.json» и загрузите файл в репозиторий вместо старого. Импорт принимает как файл одной системы, так и общий systems.json.</div>
 </section>
+
+<div id="dlg"><div class="box">
+  <div><b id="dlgname"></b></div>
+  <div class="mut" id="dlghint"></div>
+  <textarea id="dlgtext" readonly></textarea>
+  <div class="row"><button id="dlgcopy">Копировать всё</button><button class="sec" id="dlgclose">Закрыть</button></div>
+</div></div>
 
 <script>
 // ===== Математика: WGS84 -> ENU (центроид) -> 3D-подобие (7 параметров) -> МСК =====
@@ -271,7 +281,16 @@ function readFile(file) {
     r.onerror = () => rej(r.error); r.readAsArrayBuffer(file);
   });
 }
+const inTelegram = () => !!(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);
+function showText(name, text) {
+  $("dlgname").textContent = name;
+  $("dlghint").textContent = name === "systems.json"
+    ? "В Telegram скачивание недоступно. Нажмите «Копировать всё». Затем на GitHub: репозиторий → systems.json → значок карандаша → удалите старый текст, вставьте новый → Commit changes."
+    : `В Telegram скачивание недоступно. Нажмите «Копировать всё» и вставьте текст в файл ${name} (или отправьте себе в «Избранное»).`;
+  $("dlgtext").value = text; $("dlg").style.display = "flex"; $("dlgtext").scrollTop = 0;
+}
 function download(name, text) {
+  if (inTelegram()) { showText(name, text); return; }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" })); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
@@ -377,6 +396,9 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
 });
 $("sel").onchange = e => { setCurrent(e.target.value); renderSel(); };
 $("go").onclick = convert;
+$("dlgcopy").onclick = e => copy($("dlgtext").value, e.target);
+$("dlgclose").onclick = () => { $("dlg").style.display = "none"; };
+$("dlg").onclick = e => { if (e.target === $("dlg")) $("dlg").style.display = "none"; };
 $("cp").onclick = e => copy($("out").value, e.target);
 $("dl").onclick = () => $("out").value && download((current || "msk") + "_result.txt", $("out").value);
 $("cpar").onclick = e => systems[current] && copy(paramsText(current, systems[current]), e.target);

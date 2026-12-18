@@ -39,6 +39,7 @@ h2{font-size:15px;margin:12px 0 4px}
 </head>
 <body>
 <h1>Пересчёт WGS84 → местная система</h1>
+<div class="row"><input type="text" id="flt" placeholder="Поиск системы по названию…" autocomplete="off"></div>
 <div class="row"><select id="sel"></select></div>
 <div id="status" class="mut"></div>
 <nav>
@@ -74,6 +75,7 @@ h2{font-size:15px;margin:12px 0 4px}
   <div class="row">
     <label class="btn sec">Добавить файл (.ctp / .dam / .ggf)<input type="file" id="imp" accept=".ctp,.dam,.ggf,application/octet-stream,text/*"></label>
   </div>
+  <div id="loadrep"></div>
   <div id="impmsg"></div>
   <div class="mut"><b>Как добавить систему.</b> Загрузите файл системы координат (<b>.CTP</b> из tSurvey или <b>.dam</b>): она сразу появится в списке, но будет «локальной», то есть сохранится только в этом браузере.
   Чтобы система стала доступна всем и везде, положите этот же файл в папку <code>systems</code> репозитория (GitHub → Add file → Upload files). Страница сама находит все файлы .ctp и .dam в этой папке, ничего редактировать не нужно. Туда же кладётся файл геоида <b>.GGF</b> (например EGM08_1BLR.GGF): он подключается автоматически, если на него ссылается система, и даёт нормальные высоты.</div>
@@ -265,17 +267,27 @@ function parseCTP(text) {
     seven: { dX: num(sv, "DX"), dY: num(sv, "DY"), dZ: num(sv, "DZ"), rx: num(sv, "RX"), ry: num(sv, "RY"), rz: num(sv, "RZ"), K: num(sv, "K") },
     geoid: geoUse ? (xmlTag(xmlBlock(cs, "GeoidParameter"), "GeoidFile") || "").split("/").pop() : "", unsupported: unsup, conv: "posvec", dir: "inv", conv_confirmed: false };
 }
-function parseDAM(text, filename) {   // формат расшифрован по одному файлу: позиции полей фиксированы относительно строки с геоидом
-  const L = text.split(/\r?\n/).map(s => s.trim()), g = L.findIndex(s => /\.ggf$/i.test(s));
-  if (g < 0) throw new Error("не похоже на файл .dam (не найдена строка с геоидом .GGF)");
-  const f = i => { const v = +L[i]; if (L[i] === undefined || L[i] === "" || !isFinite(v)) throw new Error("файл .dam не соответствует ожидаемой структуре (строка " + (i + 1) + ")"); return v; };
-  const cm = f(g + 10), fn = f(g + 12), fe = f(g + 13), k0 = isFinite(+L[g + 26]) && +L[g + 26] > 0.9 && +L[g + 26] < 1.1 ? +L[g + 26] : 1;
-  let j = -1; for (let i = g; i < L.length - 4; i++) if (L[i] === "false" && L[i+1] === "0" && L[i+2] === "true" && L[i+3] === "true") { j = i; break; }
-  if (j < 0) throw new Error("файл .dam: не найден блок 7 параметров");
-  const s0 = j + 7, as = Math.PI / 180 / 3600;
+function parseDAM(text, filename) {   // формат расшифрован по образцу: поля находятся по характерным шаблонам строк, а не по номерам строк
+  const L = text.split(/\r?\n/).map(s => s.trim()), isNum = s => s !== undefined && s !== "" && isFinite(+s);
+  if (L.length < 60) throw new Error("файл слишком короткий для .dam");
+  // 1) блок проекции:  0.0, 0.0, <осевой меридиан, рад>, 0.0, <смещение X>, <смещение Y>
+  let c = -1;
+  for (let i = 2; i < L.length - 4; i++)
+    if (L[i-2] === "0.0" && L[i-1] === "0.0" && isNum(L[i]) && /\./.test(L[i]) && +L[i] > 0.3 && +L[i] < 0.7 && L[i+1] === "0.0" && isNum(L[i+2]) && isNum(L[i+3])) { c = i; break; }
+  if (c < 0) throw new Error("не найден блок проекции (осевой меридиан); возможно, другой вариант формата .dam");
+  const cm = +L[c], fn = +L[c+2], fe = +L[c+3], k0 = isNum(L[c+16]) && +L[c+16] > 0.9 && +L[c+16] < 1.1 ? +L[c+16] : 1;
+  let geoid = ""; for (let i = c - 1; i >= Math.max(0, c - 25); i--) if (/\.ggf$/i.test(L[i])) { geoid = L[i]; break; }
+  // 2) 7 параметров:  true|false, целое, true|false, true|false, 0.0, 0.0, 0.0, dX, dY, dZ, ωx″, ωy″, ωz″, m(ppm)
+  let j = -1;
+  for (let i = c; i < L.length - 14; i++)
+    if (/^(true|false)$/.test(L[i]) && /^-?\d+$/.test(L[i+1]) && /^(true|false)$/.test(L[i+2]) && /^(true|false)$/.test(L[i+3])) { j = i; break; }
+  if (j < 0) throw new Error("не найден блок 7 параметров");
+  const s0 = j + 7, as = Math.PI / 180 / 3600, v = [];
+  for (let k = 0; k < 7; k++) { if (!isNum(L[s0 + k])) throw new Error("в блоке 7 параметров не число (строка " + (s0 + k + 1) + ")"); v.push(+L[s0 + k]); }
+  if (v.slice(0, 3).some(x => Math.abs(x) > 2000) || v.slice(3, 6).some(x => Math.abs(x) > 120) || Math.abs(v[6]) > 1000) throw new Error("7 параметров вне допустимых пределов: формат файла отличается от ожидаемого");
   return { type: "ctp", src: "dam", title: (filename || "").replace(/\.dam$/i, ""), ell: { a: 6378245.0, rf: 298.3 }, ellAssumed: true,
-    ptype: null, cm, k0, fe, fn, seven: { dX: f(s0), dY: f(s0 + 1), dZ: f(s0 + 2), rx: f(s0 + 3) * as, ry: f(s0 + 4) * as, rz: f(s0 + 5) * as, K: f(s0 + 6) * 1e-6 },
-    geoid: L[g], lat0: 0, unsupported: [], conv: "posvec", dir: "inv", conv_confirmed: false };
+    ptype: null, cm, k0, fe, fn, lat0: 0, seven: { dX: v[0], dY: v[1], dZ: v[2], rx: v[3] * as, ry: v[4] * as, rz: v[5] * as, K: v[6] * 1e-6 },
+    geoid, unsupported: [], conv: "posvec", dir: "inv", conv_confirmed: false };
 }
 // ===== Контрольные точки: определить конвенцию поворотов =====
 function parseCtrl(text) {
@@ -317,43 +329,63 @@ try {
 // «Локальные» — загруженные на странице, хранятся в этом браузере.
 const LS = "msk_systems_v1";
 let local = {}, builtin = {}, ov = {}, systems = {}, current = "", note = "", zoneSel = "";   // ov: подтверждения трактовки для встроенных систем (этот браузер)
-const NAME_RE = /^[A-Za-z0-9_-]{1,60}$/;
+const NAME_RE = /^[\p{L}\p{N}_ .()\-]{1,80}$/u;
+const stemOf = fn => fn.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}_ .()\-]/gu, "_").trim().slice(0, 80) || "system";
+let flt = "", loadRep = { via: "", apiErr: "", total: 0, ok: 0, cached: 0, bad: [] };
+const BCACHE = "msk_builtin_cache_v1";
 let geoids = {}, geoFiles = [];   // геоиды: ключ — имя файла в верхнем регистре
 const geoidKey = p => (p.geoid || "").split(/[\\/]/).pop().toUpperCase();
-const geoidOf = p => geoids[geoidKey(p)] || null;
+let defGeoidKey = "";   // если в файле системы геоид не указан и в папке systems ровно один геоид, берётся он
+const geoidOf = p => geoids[geoidKey(p)] || (!p.geoid && defGeoidKey ? geoids[defGeoidKey] || null : null);
+const gnameOf = p => p.geoid || (defGeoidKey ? (geoFiles.find(f => f.toUpperCase() === defGeoidKey) || "") : "");
 const refresh = () => { systems = { ...local, ...builtin }; };
 function lsSave() { try { localStorage.setItem(LS, JSON.stringify({ systems: local, current, ov })); } catch (e) {} }
 const decodeBytes = buf => { try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch (e) { return new TextDecoder("windows-1251").decode(buf); } };
 async function loadBuiltinFiles() {
-  let names = [];
+  let items = [], via = "", apiErr = "";
   const m = location.hostname.match(/^([^.]+)\.github\.io$/), repo = location.pathname.split("/")[1];
   if (m && repo) {
     try {
       const r = await fetch(`https://api.github.com/repos/${m[1]}/${repo}/contents/systems`, { cache: "no-store" });
-      if (r.ok) names = (await r.json()).filter(x => x.type === "file" && /\.(ctp|dam|ggf)$/i.test(x.name)).map(x => x.name);
-    } catch (e) {}
+      if (r.ok) { items = (await r.json()).filter(x => x.type === "file" && /\.(ctp|dam|ggf)$/i.test(x.name)).map(x => ({ name: x.name, sha: x.sha || "" })); via = "api"; }
+      else apiErr = "GitHub API ответил HTTP " + r.status + (r.status === 403 ? " (лимит запросов, подождите час)" : "");
+    } catch (e) { apiErr = "GitHub API недоступен: " + e.message; }
   }
-  if (!names.length) {
-    try { const r = await fetch("systems/list.json?t=" + Date.now(), { cache: "no-store" }); if (r.ok) names = (await r.json()).filter(x => /\.(ctp|dam|ggf)$/i.test(x)); } catch (e) {}
+  if (!items.length) {
+    try { const r = await fetch("systems/list.json?t=" + Date.now(), { cache: "no-store" }); if (r.ok) { items = (await r.json()).filter(x => /\.(ctp|dam|ggf)$/i.test(x)).map(x => ({ name: x, sha: "" })); via = "list"; } } catch (e) {}
   }
-  geoFiles = names.filter(x => /\.ggf$/i.test(x)); names = names.filter(x => !/\.ggf$/i.test(x));
-  if (!names.length) return "";
-  names.sort((a, b) => (/\.ctp$/i.test(a) ? 0 : 1) - (/\.ctp$/i.test(b) ? 0 : 1));   // .ctp приоритетнее .dam с тем же именем
-  let ok = 0; const bad = [];
-  for (const fn of names) {
-    const stem = fn.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60) || "system";
-    if (builtin[stem]) continue;
+  loadRep = { via, apiErr, total: 0, ok: 0, cached: 0, bad: [] };
+  geoFiles = items.filter(x => /\.ggf$/i.test(x.name)).map(x => x.name);
+  const sys = items.filter(x => !/\.ggf$/i.test(x.name)).sort((a, b) => ((/\.ctp$/i.test(a.name) ? 0 : 1) - (/\.ctp$/i.test(b.name) ? 0 : 1)) || a.name.localeCompare(b.name));
+  loadRep.total = sys.length;
+  if (!sys.length) return "";
+  let cache = {}; try { cache = JSON.parse(localStorage.getItem(BCACHE) || "{}"); } catch (e) {}
+  const newCache = {}, claimed = new Set(), queue = [...sys];
+  const one = async it => {
+    const stem = stemOf(it.name);
+    if (claimed.has(stem)) { loadRep.bad.push({ name: it.name, why: `повтор имени «${stem}» (уже есть файл с таким названием)` }); return; }
+    claimed.add(stem);
     try {
-      const r = await fetch("systems/" + encodeURIComponent(fn) + "?t=" + Date.now(), { cache: "no-store" });
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const txt = decodeBytes(await r.arrayBuffer());
-      builtin[stem] = validateCtp(/\.ctp$/i.test(fn) ? parseCTP(txt) : parseDAM(txt, fn)); ok++;
-    } catch (e) { bad.push(`${fn} (${e.message})`); }
-  }
-  return `системных файлов: ${ok}` + (bad.length ? `; не принято: ${bad.join(", ")}` : "");
+      let p = cache[it.name] && it.sha && cache[it.name].sha === it.sha ? cache[it.name].p : null;
+      if (p) loadRep.cached++;
+      else {
+        const r = await fetch("systems/" + encodeURIComponent(it.name) + "?t=" + (it.sha || Date.now()), { cache: it.sha ? "default" : "no-store" });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const txt = decodeBytes(await r.arrayBuffer());
+        p = /\.ctp$/i.test(it.name) ? parseCTP(txt) : parseDAM(txt, it.name);
+      }
+      builtin[stem] = validateCtp(p); loadRep.ok++;
+      if (it.sha) newCache[it.name] = { sha: it.sha, p: JSON.parse(JSON.stringify(p)) };
+    } catch (e) { loadRep.bad.push({ name: it.name, why: e.message }); }
+  };
+  await Promise.all(Array.from({ length: 8 }, async () => { while (queue.length) await one(queue.shift()); }));
+  try { localStorage.setItem(BCACHE, JSON.stringify(newCache)); } catch (e) {}
+  return `системных файлов: ${loadRep.ok} из ${loadRep.total}` + (loadRep.bad.length ? `, не принято: ${loadRep.bad.length}` : "");
 }
 async function loadGeoids() {
-  const need = new Set(Object.values({ ...local, ...builtin }).map(geoidKey).filter(Boolean)); let ok = 0; const bad = [];
+  const all = Object.values({ ...local, ...builtin }), need = new Set(all.map(geoidKey).filter(Boolean)); let ok = 0; const bad = [];
+  defGeoidKey = geoFiles.length === 1 && all.some(p => !p.geoid) ? geoFiles[0].toUpperCase() : "";
+  if (defGeoidKey) need.add(defGeoidKey);
   for (const fn of geoFiles) {
     const key = fn.toUpperCase(); if (!need.has(key) || geoids[key]) continue;
     try {
@@ -425,12 +457,25 @@ function validateCtp(p) {
 }
 
 // ===== Отрисовка =====
-function renderSel() {
-  const names = Object.keys(systems).sort();
+function renderLists() {
+  const all = Object.keys(systems).sort((a, b) => a.localeCompare(b)), q = flt.trim().toLowerCase();
+  const names = all.filter(n => !q || n.toLowerCase().includes(q) || n === current);
   $("sel").innerHTML = names.length ? names.map(n => `<option value="${esc(n)}"${n === current ? " selected" : ""}>${esc(n)}${builtin[n] ? " (встроенная)" : ""}</option>`).join("") : `<option value="">— систем нет —</option>`;
+  renderSysList();
+}
+function renderLoadRep() {
+  const r = loadRep; let h = "";
+  if (r.via === "api") h = `Список файлов получен из GitHub (${r.total} систем${geoFiles.length ? ", геоидов: " + geoFiles.length : ""}). Загружено: ${r.ok}${r.cached ? ", из кэша: " + r.cached : ""}.`;
+  else if (r.via === "list") h = `${r.apiErr ? esc(r.apiErr) + ". " : ""}Список взят из systems/list.json (${r.total} систем): новые файлы, которых нет в этом списке, не видны.`;
+  else h = `${r.apiErr ? esc(r.apiErr) + ". " : ""}Список файлов из папки systems не получен (нет и systems/list.json).`;
+  if (r.bad.length) h += `<details><summary>Не принято файлов: ${r.bad.length}</summary><ul>${r.bad.map(b => `<li>${esc(b.name)}: ${esc(b.why)}</li>`).join("")}</ul></details>`;
+  $("loadrep").innerHTML = `<div class="mut">${h}</div>`;
+}
+function renderSel() {
+  renderLists(); renderLoadRep();
   const p = systems[current];
-  $("status").innerHTML = (p ? ctpStatus(p) : "Добавьте систему: вкладка «Системы» → «Добавить систему» (файл .ctp или .dam). ") + (note ? `<span class="mut">(${esc(note)})</span>` : "");
-  renderParams(); renderLid(); renderSysList();
+  $("status").innerHTML = (p ? ctpStatus(p) : "Добавьте систему: вкладка «Системы» → «Добавить файл» (.ctp или .dam). ") + (note ? `<span class="mut">(${esc(note)})</span>` : "");
+  renderParams(); renderLid();
 }
 function renderParams() {
   const p = systems[current];
@@ -458,7 +503,7 @@ function ctpRows(p) {
     ["Смещение X (север)", fmt(p.fn, 4) + " м"], ["Смещение Y (восток)", fmt(p.fe, 4) + " м"],
     ["dX", fmt(q.dX, 4) + " м"], ["dY", fmt(q.dY, 4) + " м"], ["dZ", fmt(q.dZ, 4) + " м"],
     ["ωx", fmt(q.rx * as, 8) + "″"], ["ωy", fmt(q.ry * as, 8) + "″"], ["ωz", fmt(q.rz * as, 8) + "″"], ["m", fmt(q.K * 1e6, 6) + " ppm"],
-    ["Геоид", p.geoid ? esc(p.geoid) + (geoidOf(p) ? " — подключён (нормальные высоты H = h − N)" : " — не найден: положите файл в папку systems или загрузите на вкладке «Системы»") : "не задан"]];
+    ["Геоид", p.geoid ? esc(p.geoid) + (geoidOf(p) ? " — подключён (нормальные высоты H = h − N)" : " — не найден: положите файл в папку systems или загрузите на вкладке «Системы»") : (geoidOf(p) ? "в файле не указан; используется " + esc(gnameOf(p)) + " (единственный в папке systems)" : "не задан в файле")]];
 }
 function ctpParamsText(name, p) {
   return [`Система «${name}» (из файла ${p.src.toUpperCase()})`, ...ctpRows(p).map(r => `${r[0]}: ${r[1].replace(/<[^>]+>/g, "")}`),
@@ -512,7 +557,7 @@ function ctpLidText(name, p, only4) {
     `Plan Transformation → Four Parameters (вращение вокруг E = 0, N = 0):`, ...four, "",
     `Контроль: UTM ${q.zone}N  E = ${f(q.test.E, 4)}, N = ${f(q.test.N, 4)}  →  x = ${f(q.test.x, 4)} (восток, Y СК-63), y = ${f(q.test.y, 4)} (север, X СК-63)`,
     `Порядок осей: в облаке X = восток, Y = север, то есть X и Y СК-63 меняются местами (поворот, масштаб и сдвиг не умеют менять оси).`,
-    ...(q.dH !== null ? [`Height fitting (H_местная = h_WGS84 + поправка):`, `константа: dH = ${f(q.dH, 4)} м`, `плоскость: H = h + c0 + a·(E − E0) + b·(N − N0): c0 = ${f(q.c0, 4)}, a = ${q.a.toExponential(4)}, b = ${q.b.toExponential(4)}, E0 = ${f(q.E0, 3)}, N0 = ${f(q.N0, 3)}`] : [`Height fitting: геоид ${p.geoid || ""} не подключён, не рассчитывается.`]),
+    ...(q.dH !== null ? [`Height fitting (H_местная = h_WGS84 + поправка):`, `константа: dH = ${f(q.dH, 4)} м`, `плоскость: H = h + c0 + a·(E − E0) + b·(N − N0): c0 = ${f(q.c0, 4)}, a = ${q.a.toExponential(4)}, b = ${q.b.toExponential(4)}, E0 = ${f(q.E0, 3)}, N0 = ${f(q.N0, 3)}`] : [`Height fitting: геоид ${gnameOf(p)} не подключён, не рассчитывается.`]),
     `Параметры верны только в районе центра объекта (${ctpCenter.lon}, ${ctpCenter.lat}), размер ${ctpCenter.size} м.`].join("\n");
 }
 function renderCtpLid(p) {
@@ -528,11 +573,11 @@ function renderCtpLid(p) {
    <div class="mut">Вращение вокруг E = 0, N = 0. Вводите все знаки: ошибка 0,0001″ в повороте даёт около 3 мм.</div>
    <h2>Контрольная точка</h2><div class="mut">UTM ${q.zone}N: E = ${f(q.test.E, 4)}, N = ${f(q.test.N, 4)}<br>должно получиться x (восток) = ${f(q.test.x, 4)}, y (север) = ${f(q.test.y, 4)}<br>(WGS84: lon ${q.test.lon}, lat ${q.test.lat}). Если не сошлось, смените знак Rotation.${q.dH !== null ? `<br>Высота: H = h + ${f(q.test.H_off, 4)}` : ""}</div>
    <div class="mut"><b>Порядок осей:</b> в облаке LiDAR360 X — восток, Y — север, поэтому в результате x = Y СК-63 (восток), y = X СК-63 (север). Плановая трансформация (поворот, масштаб, сдвиг) не умеет менять оси местами: «X на север» таким способом получить нельзя.</div>
-   <h2>Height fitting</h2>${q.dH !== null ? rows([["константа dH (m)", f(q.dH, 4)], ["плоскость: c0", f(q.c0, 4)], ["a (по E)", q.a.toExponential(4)], ["b (по N)", q.b.toExponential(4)], ["E0", f(q.E0, 3)], ["N0", f(q.N0, 3)]]) + `<div class="mut">H_местная = h(WGS84) + dH (или плоскость: h + c0 + a·(E − E0) + b·(N − N0)); поправка = −N по геоиду ${esc(p.geoid || "")}. Расхождение с геоидом: константа ${f(q.rms_h_const_mm, 1)} мм, плоскость ${f(q.rms_h_plane_mm, 2)} мм.</div>` : `<div class="mut">Геоид ${esc(p.geoid || "")} не подключён: положите файл в папку systems или загрузите на вкладке «Системы». Тогда здесь появятся параметры Height fitting.</div>`}`;
+   <h2>Height fitting</h2>${q.dH !== null ? rows([["константа dH (m)", f(q.dH, 4)], ["плоскость: c0", f(q.c0, 4)], ["a (по E)", q.a.toExponential(4)], ["b (по N)", q.b.toExponential(4)], ["E0", f(q.E0, 3)], ["N0", f(q.N0, 3)]]) + `<div class="mut">H_местная = h(WGS84) + dH (или плоскость: h + c0 + a·(E − E0) + b·(N − N0)); поправка = −N по геоиду ${esc(gnameOf(p))}. Расхождение с геоидом: константа ${f(q.rms_h_const_mm, 1)} мм, плоскость ${f(q.rms_h_plane_mm, 2)} мм.</div>` : `<div class="mut">Геоид ${esc(gnameOf(p))} не подключён: положите файл в папку systems или загрузите на вкладке «Системы». Тогда здесь появятся параметры Height fitting.</div>`}`;
   $("lidbox").innerHTML = html;
 }
 function renderSysList() {
-  const names = Object.keys(systems).sort();
+  const q = flt.trim().toLowerCase(), names = Object.keys(systems).sort((a, b) => a.localeCompare(b)).filter(n => !q || n.toLowerCase().includes(q) || n === current);
   $("syslist").innerHTML = names.length ? names.map(n => { const p = systems[n], b = !!builtin[n];
     return `<div class="card sys"><div><b>${esc(n)}</b>${n === current ? " ▶" : ""}<div class="mut">${b ? "встроенная" : "локальная (только это устройство)"} · ${esc(sysSub(p))}</div></div>
     <div class="row" style="margin:0"><button class="sec" data-a="use" data-n="${esc(n)}">Выбрать</button>${b ? "" : `<button class="del" data-a="del" data-n="${esc(n)}">Удалить</button>`}</div></div>`; }).join("")
@@ -551,7 +596,7 @@ function convert() {
   if (off) extra += `<div class="warn">⚠ ${off} точек дальше 3,5° от осевого меридиана системы (${fmt(deg(p.cm), 4)}°): вне зоны проекции.</div>`;
   if (!p.conv_confirmed) extra += `<div class="warn">⚠ Трактовка 7 параметров (${esc(ctpVar(p))}) выбрана по косвенным признакам и не подтверждена контрольной точкой. Рекомендуется проверить: вкладка «7 параметров» → «Контрольные точки».</div>`;
   const geo = geoidOf(p); let noGrid = 0;
-  extra += `<div class="mut">X — на север, Y — на восток; ` + (geo ? `H — нормальная высота: h(WGS84) − N, геоид ${esc(p.geoid)}.` : `геоид ${esc(p.geoid || "не задан")} не подключён, H — эллипсоидальная высота Красовского (как высота не годится).`) + `</div>`;
+  extra += `<div class="mut">X — на север, Y — на восток; ` + (geo ? `H — нормальная высота: h(WGS84) − N, геоид ${esc(gnameOf(p))}${p.geoid ? "" : " (в файле системы геоид не указан, взят единственный из папки systems)"}.` : `геоид ${esc(p.geoid || "не задан")} не подключён, H — эллипсоидальная высота Красовского (как высота не годится).`) + `</div>`;
   $("out").value = rows.map(r => {
     const o = ctpToLocal(p, ...r.v); let H = o[2];
     if (geo) { const N = geoidN(geo, r.v[0], r.v[1]); if (isFinite(N)) H = r.v[2] - N; else noGrid++; }
@@ -566,6 +611,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.t));
 });
 $("sel").onchange = e => { setCurrent(e.target.value); renderSel(); };
+$("flt").oninput = e => { flt = e.target.value; renderLists(); };
 $("go").onclick = convert;
 $("dlgcopy").onclick = e => copy($("dlgtext").value, e.target);
 $("dlgclose").onclick = () => { $("dlg").style.display = "none"; };
@@ -591,7 +637,7 @@ $("imp").onchange = async e => {
       impMsg("ok", `Геоид загружен: ${esc(f.name)} (${esc(g.name)}). Он действует, пока открыта страница. Чтобы подключался всегда, положите файл в папку systems репозитория.`); return;
     }
     if (!/\.(ctp|dam)$/i.test(f.name)) throw new Error("поддерживаются файлы систем .ctp, .dam и геоид .ggf");
-    const txt = await readFile(f), stem = f.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60) || "system";
+    const txt = await readFile(f), stem = stemOf(f.name);
     if (!NAME_RE.test(stem)) throw new Error("недопустимое имя файла");
     if (builtin[stem]) throw new Error(`имя «${stem}» занято встроенной системой (файл в папке systems); переименуйте файл`);
     const p = validateCtp(/\.ctp$/i.test(f.name) ? parseCTP(txt) : parseDAM(txt, f.name));

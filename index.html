@@ -72,11 +72,11 @@ h2{font-size:15px;margin:12px 0 4px}
 <section id="sys">
   <div id="syslist"></div>
   <div class="row">
-    <label class="btn sec">Добавить систему (.ctp / .dam)<input type="file" id="imp" accept=".ctp,.dam,.json,application/json,text/*"></label>
+    <label class="btn sec">Добавить файл (.ctp / .dam / .ggf)<input type="file" id="imp" accept=".ctp,.dam,.ggf,application/octet-stream,text/*"></label>
   </div>
   <div id="impmsg"></div>
   <div class="mut"><b>Как добавить систему.</b> Загрузите файл системы координат (<b>.CTP</b> из tSurvey или <b>.dam</b>): она сразу появится в списке, но будет «локальной», то есть сохранится только в этом браузере.
-  Чтобы система стала доступна всем и везде, положите этот же файл в папку <code>systems</code> репозитория (GitHub → Add file → Upload files). Страница сама находит все файлы .ctp и .dam в этой папке, ничего редактировать не нужно.</div>
+  Чтобы система стала доступна всем и везде, положите этот же файл в папку <code>systems</code> репозитория (GitHub → Add file → Upload files). Страница сама находит все файлы .ctp и .dam в этой папке, ничего редактировать не нужно. Туда же кладётся файл геоида <b>.GGF</b> (например EGM08_1BLR.GGF): он подключается автоматически, если на него ссылается система, и даёт нормальные высоты.</div>
 </section>
 
 <div id="dlg"><div class="box">
@@ -87,119 +87,14 @@ h2{font-size:15px;margin:12px 0 4px}
 </div></div>
 
 <script>
-// ===== Математика: WGS84 -> ENU (центроид) -> 3D-подобие (7 параметров) -> МСК =====
+// ===== Общая математика =====
 const A_WGS = 6378137.0, F_WGS = 1 / 298.257223563, E2 = F_WGS * (2 - F_WGS);
 const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
-
 function geo2ecef(lon, lat, h) {
   const lo = rad(lon), la = rad(lat), n = A_WGS / Math.sqrt(1 - E2 * Math.sin(la) ** 2);
   return [(n + h) * Math.cos(la) * Math.cos(lo), (n + h) * Math.cos(la) * Math.sin(lo), (n * (1 - E2) + h) * Math.sin(la)];
 }
-function ecef2geo(x, y, z) {
-  const lon = Math.atan2(y, x), p = Math.hypot(x, y);
-  let lat = Math.atan2(z, p * (1 - E2)), h = 0;
-  for (let i = 0; i < 10; i++) {
-    const n = A_WGS / Math.sqrt(1 - E2 * Math.sin(lat) ** 2);
-    h = p / Math.cos(lat) - n;
-    lat = Math.atan2(z, p * (1 - E2 * n / (n + h)));
-  }
-  return [deg(lon), deg(lat), h];
-}
-function enuMatrix(lon0, lat0) {
-  const lo = rad(lon0), la = rad(lat0);
-  return [[-Math.sin(lo), Math.cos(lo), 0],
-          [-Math.sin(la) * Math.cos(lo), -Math.sin(la) * Math.sin(lo), Math.cos(la)],
-          [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)]];
-}
 const mulMV = (M, v) => [M[0][0]*v[0]+M[0][1]*v[1]+M[0][2]*v[2], M[1][0]*v[0]+M[1][1]*v[1]+M[1][2]*v[2], M[2][0]*v[0]+M[2][1]*v[1]+M[2][2]*v[2]];
-function toENU(xyz, o, lon0, lat0, M) {
-  M = M || enuMatrix(lon0, lat0);
-  const S = mulMV(M, [xyz[0]-o[0], xyz[1]-o[1], xyz[2]-o[2]]);
-  const rm = A_WGS / Math.sqrt(1 - E2 * Math.sin(rad(lat0)) ** 2);
-  S[2] += (S[0]*S[0] + S[1]*S[1]) / (2 * rm);   // поправка за кривизну
-  return S;
-}
-
-// Якоби для симметричной 4x4: возвращает собственный вектор наибольшего собственного значения
-function jacobiMaxEigvec(N) {
-  const n = 4, a = N.map(r => r.slice()), v = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
-  for (let sweep = 0; sweep < 100; sweep++) {
-    let off = 0;
-    for (let i = 0; i < n; i++) for (let j = i+1; j < n; j++) off += a[i][j] ** 2;
-    if (off < 1e-30) break;
-    for (let p = 0; p < n-1; p++) for (let q = p+1; q < n; q++) {
-      if (Math.abs(a[p][q]) < 1e-300) continue;
-      const th = (a[q][q] - a[p][p]) / (2 * a[p][q]);
-      const t = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th*th + 1));
-      const c = 1 / Math.sqrt(t*t + 1), s = t * c;
-      for (let k = 0; k < n; k++) { const akp = a[k][p], akq = a[k][q]; a[k][p] = c*akp - s*akq; a[k][q] = s*akp + c*akq; }
-      for (let k = 0; k < n; k++) { const apk = a[p][k], aqk = a[q][k]; a[p][k] = c*apk - s*aqk; a[q][k] = s*apk + c*aqk; }
-      for (let k = 0; k < n; k++) { const vkp = v[k][p], vkq = v[k][q]; v[k][p] = c*vkp - s*vkq; v[k][q] = s*vkp + c*vkq; }
-    }
-  }
-  let best = 0; for (let i = 1; i < n; i++) if (a[i][i] > a[best][best]) best = i;
-  return [v[0][best], v[1][best], v[2][best], v[3][best]];
-}
-function quat2mat(q) {
-  const [w, x, y, z] = q;
-  return [[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],
-          [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],
-          [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]];
-}
-
-// wgs: [[lon,lat,H],...], loc: [[x,y,H],...]
-function fit(wgs, loc) {
-  const n = wgs.length;
-  const mean = arr => [0,1,2].map(k => arr.reduce((s, r) => s + r[k], 0) / arr.length);
-  const lon0 = mean(wgs)[0], lat0 = mean(wgs)[1];
-  const X = wgs.map(r => geo2ecef(r[0], r[1], r[2]));
-  const o = mean(X), M0 = enuMatrix(lon0, lat0);
-  const S = X.map(x => toENU(x, o, lon0, lat0, M0));
-  const cs = mean(S), cd = mean(loc);
-  const a = S.map(r => [r[0]-cs[0], r[1]-cs[1], r[2]-cs[2]]);
-  const b = loc.map(r => [r[0]-cd[0], r[1]-cd[1], r[2]-cd[2]]);
-  const H = [[0,0,0],[0,0,0],[0,0,0]];
-  for (let i = 0; i < n; i++) for (let p = 0; p < 3; p++) for (let q = 0; q < 3; q++) H[p][q] += a[i][p] * b[i][q];
-  const [Sxx,Sxy,Sxz] = H[0], [Syx,Syy,Syz] = H[1], [Szx,Szy,Szz] = H[2];
-  const N = [[Sxx+Syy+Szz, Syz-Szy, Szx-Sxz, Sxy-Syx],
-             [Syz-Szy, Sxx-Syy-Szz, Sxy+Syx, Szx+Sxz],
-             [Szx-Sxz, Sxy+Syx, -Sxx+Syy-Szz, Syz+Szy],
-             [Sxy-Syx, Szx+Sxz, Syz+Szy, -Sxx-Syy+Szz]];
-  let q = jacobiMaxEigvec(N); if (q[0] < 0) q = q.map(v => -v);
-  const R = quat2mat(q);
-  let num = 0, den = 0;
-  for (let i = 0; i < n; i++) { const ra = mulMV(R, a[i]); num += ra[0]*b[i][0] + ra[1]*b[i][1] + ra[2]*b[i][2]; den += a[i][0]**2 + a[i][1]**2 + a[i][2]**2; }
-  const s = num / den;
-  const p = { mode: "7p", lon0, lat0, origin_ecef: o, s, R, c_src: cs, c_dst: cd, n_points: n };
-  const res = S.map((r, i) => { const t = applyENU(p, r); return [loc[i][0]-t[0], loc[i][1]-t[1], loc[i][2]-t[2]]; });
-  const h = res.map(r => Math.hypot(r[0], r[1]));
-  const rms = arr => Math.sqrt(arr.reduce((s, v) => s + v*v, 0) / arr.length);
-  const ptp = k => Math.max(...S.map(r => r[k])) - Math.min(...S.map(r => r[k]));
-  p.stats = { rms_plan_mm: rms(h)*1e3, rms_h_mm: rms(res.map(r => r[2]))*1e3,
-              max_plan_mm: Math.max(...h)*1e3, max_h_mm: Math.max(...res.map(r => Math.abs(r[2])))*1e3,
-              extent_m: [ptp(0), ptp(1), ptp(2)] };
-  return { p, res, h };
-}
-function applyENU(p, S) {
-  const t = mulMV(p.R, [S[0]-p.c_src[0], S[1]-p.c_src[1], S[2]-p.c_src[2]]);
-  return [p.s*t[0]+p.c_dst[0], p.s*t[1]+p.c_dst[1], p.s*t[2]+p.c_dst[2]];
-}
-function wgsToLocal(p, lon, lat, h) {
-  return applyENU(p, toENU(geo2ecef(lon, lat, h), p.origin_ecef, p.lon0, p.lat0));
-}
-function distKm(p, lon, lat) {
-  const dx = (lon - p.lon0) * 111.32 * Math.cos(rad(p.lat0)), dy = (lat - p.lat0) * 111.2;
-  return Math.hypot(dx, dy);
-}
-function sevenParams(p) {
-  const R = p.R, s = p.s;
-  const Rc = mulMV(R, p.c_src);
-  const T = [p.c_dst[0]-s*Rc[0], p.c_dst[1]-s*Rc[1], p.c_dst[2]-s*Rc[2]];
-  const phi = -Math.asin(R[2][0]), om = Math.atan2(R[2][1], R[2][2]), ka = Math.atan2(R[1][0], R[0][0]);
-  const [L0, B0, H0] = ecef2geo(...p.origin_ecef), ar = 180 / Math.PI * 3600;
-  return { B0, L0, H0, T, om_as: om*ar, phi_as: phi*ar, ka_as: ka*ar, ka_deg: deg(ka), ppm: (s-1)*1e6, s };
-}
-
 
 // ===== UTM (прямая проекция, ряды Крюгера 6-го порядка) =====
 function utmForward(lon, lat, zone) {
@@ -230,18 +125,17 @@ function solve3(M, v) {   // метод Гаусса 3x3
   for (let i = 2; i >= 0; i--) { let s = a[i][3]; for (let c = i+1; c < 3; c++) s -= a[i][c] * x[c]; x[i] = s / a[i][i]; }
   return x;
 }
-// Параметры для LiDAR360: UTM(E,N) -> МСК(x,y) четырьмя параметрами (вокруг E=N=0) + высота. Берутся из модели системы p.
+// Параметры для LiDAR360: UTM(E,N) -> местные плоские (x = восток, y = север) четырьмя параметрами (вращение вокруг E=N=0).
+// Берутся из модели системы p (ctpToLocal) на сетке точек вокруг центра объекта.
 function lidar360Params(p, zone, opts) {
-  opts = opts || {};
-  const ctp = p.type === "ctp", lon0 = opts.lon0 != null ? opts.lon0 : p.lon0, lat0 = opts.lat0 != null ? opts.lat0 : p.lat0;
+  const lon0 = opts.lon0, lat0 = opts.lat0, size = opts.size || 600, H0 = opts.h0 || 200;
   zone = zone || (Math.floor((lon0 + 180) / 6) + 1);
-  const ex = ctp ? [opts.size || 600, opts.size || 600, 0] : p.stats.extent_m, hx = Math.max(ex[0] / 2, 50), hy = Math.max(ex[1] / 2, 50);
-  const H0 = ctp ? (opts.h0 || 200) : ecef2geo(...p.origin_ecef)[2], NG = 15, pts = [];
+  const hh = Math.max(size / 2, 50), NG = 15, pts = [];
   for (let i = 0; i < NG; i++) for (let j = 0; j < NG; j++) {
-    const de = -hx + 2 * hx * i / (NG - 1), dn = -hy + 2 * hy * j / (NG - 1);
+    const de = -hh + 2 * hh * i / (NG - 1), dn = -hh + 2 * hh * j / (NG - 1);
     const lon = lon0 + de / (111320 * Math.cos(rad(lat0))), lat = lat0 + dn / 111200;
-    const [E, N] = utmForward(lon, lat, zone), L = toLocal(p, lon, lat, H0);
-    pts.push({ E, N, x: ctp ? L[1] : L[0], y: ctp ? L[0] : L[1], dh: L[2] - H0 });   // для систем из файла: x = Y СК-63 (восток), y = X СК-63 (север)
+    const [E, N] = utmForward(lon, lat, zone), L = ctpToLocal(p, lon, lat, H0);
+    pts.push({ E, N, x: L[1], y: L[0], dh: opts.dhFn ? opts.dhFn(lon, lat) : NaN });   // x = Y СК-63 (восток), y = X СК-63 (север)
   }
   const n = pts.length, mean = k => pts.reduce((s, r) => s + r[k], 0) / n;
   const Em = mean("E"), Nm = mean("N"), xm = mean("x"), ym = mean("y");
@@ -250,21 +144,21 @@ function lidar360Params(p, zone, opts) {
   const kr = Sr / den, ki = Si / den, s = Math.hypot(kr, ki), th = Math.atan2(ki, kr);
   const dX = xm - (kr * Em - ki * Nm), dY = ym - (kr * Nm + ki * Em);
   let mp = 0, sp = 0;
-  for (const r of pts) { const ex_ = r.x - (kr * r.E - ki * r.N + dX), ey_ = r.y - (ki * r.E + kr * r.N + dY); sp += ex_*ex_ + ey_*ey_; mp = Math.max(mp, Math.hypot(ex_, ey_)); }
-  // высота: константа и плоскость
-  const dhm = mean("dh");
-  let G = [[0,0,0],[0,0,0],[0,0,0]], rhs = [0,0,0];
-  for (const r of pts) { const v = [r.E - Em, r.N - Nm, 1]; for (let a = 0; a < 3; a++) { rhs[a] += v[a] * r.dh; for (let b = 0; b < 3; b++) G[a][b] += v[a] * v[b]; } }
-  const [ca, cb, c0] = solve3(G, rhs);
-  let sh1 = 0, sh2 = 0;
-  for (const r of pts) { sh1 += (r.dh - dhm) ** 2; sh2 += (r.dh - (c0 + ca * (r.E - Em) + cb * (r.N - Nm))) ** 2; }
-  // контрольная точка (округлённая) и ожидаемый результат по параметрам
-  const tl = +(lon0 + 100 / (111320 * Math.cos(rad(lat0)))).toFixed(6), tb = +(lat0 + 100 / 111200).toFixed(6), th0 = Math.round(H0 * 10) / 10;
+  for (const r of pts) { const ex = r.x - (kr * r.E - ki * r.N + dX), ey = r.y - (ki * r.E + kr * r.N + dY); sp += ex*ex + ey*ey; mp = Math.max(mp, Math.hypot(ex, ey)); }
+  const tl = +(lon0 + 100 / (111320 * Math.cos(rad(lat0)))).toFixed(6), tb = +(lat0 + 100 / 111200).toFixed(6);
   const [tE, tN] = utmForward(tl, tb, zone);
-  const test = { lon: tl, lat: tb, h: th0, E: tE, N: tN, x: kr * tE - ki * tN + dX, y: ki * tE + kr * tN + dY, H: th0 + c0 + ca * (tE - Em) + cb * (tN - Nm) };
-  return { zone, dX, dY, rot_as: th * 180 / Math.PI * 3600, rot_deg: deg(th), ppm: (s - 1) * 1e6, s,
-           dH: dhm, a: ca, b: cb, c0, E0: Em, N0: Nm,
-           rms_plan_mm: Math.sqrt(sp / n) * 1e3, max_plan_mm: mp * 1e3, rms_h_const_mm: Math.sqrt(sh1 / n) * 1e3, rms_h_plane_mm: Math.sqrt(sh2 / n) * 1e3, test };
+  const test = { lon: tl, lat: tb, E: tE, N: tN, x: kr * tE - ki * tN + dX, y: ki * tE + kr * tN + dY };
+  const out = { zone, dX, dY, rot_as: th * 180 / Math.PI * 3600, rot_deg: deg(th), ppm: (s - 1) * 1e6, s,
+                rms_plan_mm: Math.sqrt(sp / n) * 1e3, max_plan_mm: mp * 1e3, test, dH: null };
+  if (opts.dhFn && pts.every(r => isFinite(r.dh))) {   // Height fitting: H_местная = h_WGS84 + dH (+ плоскость)
+    const dhm = mean("dh"), G = [[0,0,0],[0,0,0],[0,0,0]], rhs = [0,0,0];
+    for (const r of pts) { const v = [r.E - Em, r.N - Nm, 1]; for (let a = 0; a < 3; a++) { rhs[a] += v[a] * r.dh; for (let b = 0; b < 3; b++) G[a][b] += v[a] * v[b]; } }
+    const [ca, cb, c0] = solve3(G, rhs); let s1 = 0, s2 = 0;
+    for (const r of pts) { s1 += (r.dh - dhm) ** 2; s2 += (r.dh - (c0 + ca * (r.E - Em) + cb * (r.N - Nm))) ** 2; }
+    Object.assign(out, { dH: dhm, a: ca, b: cb, c0, E0: Em, N0: Nm, rms_h_const_mm: Math.sqrt(s1 / n) * 1e3, rms_h_plane_mm: Math.sqrt(s2 / n) * 1e3 });
+    test.H_off = c0 + ca * (tE - Em) + cb * (tN - Nm);   // добавка к h для контрольной точки
+  }
+  return out;
 }
 
 // ===== Разбор точек =====
@@ -284,13 +178,6 @@ function parsePoints(text) {
     rows.push({ label: t.length > 3 ? t[0] : String(rows.length + 1), v: nums });
   }
   return rows;
-}
-function matchPoints(w, l) {
-  const wm = new Map(w.map(r => [r.label, r.v])), lm = new Map(l.map(r => [r.label, r.v]));
-  const keys = [...wm.keys()].filter(k => lm.has(k));
-  if (keys.length >= 3) return { keys, W: keys.map(k => wm.get(k)), L: keys.map(k => lm.get(k)), how: `по меткам: ${keys.length}` };
-  if (w.length === l.length && w.length > 0) return { keys: w.map(r => r.label), W: w.map(r => r.v), L: l.map(r => r.v), how: `по порядку строк: ${w.length} (метки не совпали)` };
-  return null;
 }
 // ===== Системы из файлов .CTP / .dam: WGS84 -> 7 параметров -> эллипсоид (Красовский) -> Гаусс–Крюгер =====
 function ecef2geoE(x, y, z, a, f) {
@@ -335,7 +222,30 @@ function ctpToLocal(s, lon, lat, h, conv, dir) {
   const [E, N] = tmForwardGen(lo, la, s.ell.a, f, s.k0, s.cm, s.fe, s.fn, s.lat0 || 0);
   return [N, E, hh];     // X (север), Y (восток), h на эллипсоиде системы
 }
-const toLocal = (p, lon, lat, h) => p.type === "ctp" ? ctpToLocal(p, lon, lat, h) : wgsToLocal(p, lon, lat, h);
+
+
+// ===== Геоид: формат TNL .GGF (Trimble), сетка float32, строки с севера на юг, столбцы с запада на восток =====
+function parseGGF(buf) {
+  if (!buf || !(buf.byteLength >= 200)) throw new Error("файл слишком короткий для .GGF");
+  const dv = new DataView(buf), magic = String.fromCharCode(...new Uint8Array(buf, 2, 13));
+  if (magic !== "TNL GRID FILE") throw new Error("это не файл геоида .GGF (нет метки TNL GRID FILE)");
+  const g = { lat0: dv.getFloat64(0x30, true), lat1: dv.getFloat64(0x38, true), lon0: dv.getFloat64(0x40, true), lon1: dv.getFloat64(0x48, true),
+              dlat: dv.getFloat64(0x50, true), dlon: dv.getFloat64(0x58, true), nr: dv.getInt32(0x60, true), nc: dv.getInt32(0x64, true) }, OFF = 0x92;
+  g.name = String.fromCharCode(...new Uint8Array(buf, 16, 32)).replace(/\0.*$/, "");
+  if (!(g.nr > 1 && g.nc > 1 && g.dlat > 0 && g.dlon > 0) || buf.byteLength < OFF + g.nr * g.nc * 4) throw new Error("не удалось прочитать заголовок сетки .GGF");
+  if (Math.abs(g.lat1 - (g.lat0 + (g.nr - 1) * g.dlat)) > 1e-6 || Math.abs(g.lon1 - (g.lon0 + (g.nc - 1) * g.dlon)) > 1e-6) throw new Error("размеры сетки .GGF не сходятся с заголовком");
+  g.data = new Float32Array(g.nr * g.nc);
+  for (let i = 0; i < g.data.length; i++) g.data[i] = dv.getFloat32(OFF + 4 * i, true);
+  return g;
+}
+// превышение геоида N (м) над эллипсоидом WGS84, билинейная интерполяция; NaN вне сетки
+function geoidN(g, lon, lat) {
+  const fy = (lat - g.lat0) / g.dlat, fx = (lon - g.lon0) / g.dlon;
+  if (!(fy >= 0 && fx >= 0 && fy <= g.nr - 1 && fx <= g.nc - 1)) return NaN;
+  const iy = Math.min(Math.floor(fy), g.nr - 2), ix = Math.min(Math.floor(fx), g.nc - 2), ty = fy - iy, tx = fx - ix;
+  const v = (s, x) => g.data[(g.nr - 1 - s) * g.nc + x];     // s — индекс с юга
+  return v(iy, ix) * (1 - tx) * (1 - ty) + v(iy, ix + 1) * tx * (1 - ty) + v(iy + 1, ix) * (1 - tx) * ty + v(iy + 1, ix + 1) * tx * ty;
+}
 
 // ===== Чтение файлов =====
 const xmlTag = (s, t) => { const m = s.match(new RegExp("<" + t + ">\\s*([^<]*?)\\s*</" + t + ">")); return m ? m[1] : null; };
@@ -376,7 +286,7 @@ function parseCtrl(text) {
     const nums = t.map(x => Number(x.replace(",", "."))), numeric = nums.filter(v => isFinite(v));
     if (numeric.length < 5 || (nums.length - numeric.length) > 1) continue;
     const off = isFinite(nums[0]) ? 0 : 1, v = nums.slice(off);
-    rows.push({ label: off ? t[0] : String(rows.length + 1), lon: v[0], lat: v[1], h: v[2], X: v[3], Y: v[4] });
+    rows.push({ label: off ? t[0] : String(rows.length + 1), lon: v[0], lat: v[1], h: v[2], X: v[3], Y: v[4], H: isFinite(v[5]) ? v[5] : null });
   }
   return rows;
 }
@@ -402,27 +312,31 @@ try {
     if (TG.colorScheme) document.documentElement.dataset.theme = TG.colorScheme;
   }
 } catch (e) {}
-// ===== Хранилище: встроенные системы (systems.json рядом со страницей) + локальные (localStorage) =====
+// ===== Системы: только файлы .CTP / .dam =====
+// «Встроенные» — файлы в папке systems репозитория (список через GitHub API, запасной вариант systems/list.json).
+// «Локальные» — загруженные на странице, хранятся в этом браузере.
 const LS = "msk_systems_v1";
-let local = {}, builtin = {}, systems = {}, current = "", note = "";
+let local = {}, builtin = {}, ov = {}, systems = {}, current = "", note = "", zoneSel = "";   // ov: подтверждения трактовки для встроенных систем (этот браузер)
 const NAME_RE = /^[A-Za-z0-9_-]{1,60}$/;
+let geoids = {}, geoFiles = [];   // геоиды: ключ — имя файла в верхнем регистре
+const geoidKey = p => (p.geoid || "").split(/[\\/]/).pop().toUpperCase();
+const geoidOf = p => geoids[geoidKey(p)] || null;
 const refresh = () => { systems = { ...local, ...builtin }; };
-function lsSave() { try { localStorage.setItem(LS, JSON.stringify({ systems: local, current })); } catch (e) {} }
-// Встроенные системы: файлы .ctp/.dam в папке systems репозитория. Список берётся через GitHub API,
-// запасной вариант: файл systems/list.json (массив имён файлов).
+function lsSave() { try { localStorage.setItem(LS, JSON.stringify({ systems: local, current, ov })); } catch (e) {} }
 const decodeBytes = buf => { try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch (e) { return new TextDecoder("windows-1251").decode(buf); } };
 async function loadBuiltinFiles() {
-  let names = [], via = "";
+  let names = [];
   const m = location.hostname.match(/^([^.]+)\.github\.io$/), repo = location.pathname.split("/")[1];
   if (m && repo) {
     try {
       const r = await fetch(`https://api.github.com/repos/${m[1]}/${repo}/contents/systems`, { cache: "no-store" });
-      if (r.ok) { names = (await r.json()).filter(x => x.type === "file" && /\.(ctp|dam)$/i.test(x.name)).map(x => x.name); via = "api"; }
+      if (r.ok) names = (await r.json()).filter(x => x.type === "file" && /\.(ctp|dam|ggf)$/i.test(x.name)).map(x => x.name);
     } catch (e) {}
   }
   if (!names.length) {
-    try { const r = await fetch("systems/list.json?t=" + Date.now(), { cache: "no-store" }); if (r.ok) { names = (await r.json()).filter(x => /\.(ctp|dam)$/i.test(x)); via = "list"; } } catch (e) {}
+    try { const r = await fetch("systems/list.json?t=" + Date.now(), { cache: "no-store" }); if (r.ok) names = (await r.json()).filter(x => /\.(ctp|dam|ggf)$/i.test(x)); } catch (e) {}
   }
+  geoFiles = names.filter(x => /\.ggf$/i.test(x)); names = names.filter(x => !/\.ggf$/i.test(x));
   if (!names.length) return "";
   names.sort((a, b) => (/\.ctp$/i.test(a) ? 0 : 1) - (/\.ctp$/i.test(b) ? 0 : 1));   // .ctp приоритетнее .dam с тем же именем
   let ok = 0; const bad = [];
@@ -433,25 +347,33 @@ async function loadBuiltinFiles() {
       const r = await fetch("systems/" + encodeURIComponent(fn) + "?t=" + Date.now(), { cache: "no-store" });
       if (!r.ok) throw new Error("HTTP " + r.status);
       const txt = decodeBytes(await r.arrayBuffer());
-      builtin[stem] = validate(/\.ctp$/i.test(fn) ? parseCTP(txt) : parseDAM(txt, fn)); ok++;
+      builtin[stem] = validateCtp(/\.ctp$/i.test(fn) ? parseCTP(txt) : parseDAM(txt, fn)); ok++;
     } catch (e) { bad.push(`${fn} (${e.message})`); }
   }
   return `системных файлов: ${ok}` + (bad.length ? `; не принято: ${bad.join(", ")}` : "");
 }
-async function loadAll() {
-  let legacyNote = "";
-  try { const d = JSON.parse(localStorage.getItem(LS) || "{}"); local = d.systems || {}; current = d.current || ""; } catch (e) {}
-  let r = null;
-  try { r = await fetch("systems.json?t=" + Date.now(), { cache: "no-store" }); } catch (e) {}
-  if (r && r.ok) {
+async function loadGeoids() {
+  const need = new Set(Object.values({ ...local, ...builtin }).map(geoidKey).filter(Boolean)); let ok = 0; const bad = [];
+  for (const fn of geoFiles) {
+    const key = fn.toUpperCase(); if (!need.has(key) || geoids[key]) continue;
     try {
-      const d = await r.json(), bad = [];
-      for (const [n, p] of Object.entries(d)) { try { if (!NAME_RE.test(n)) throw new Error("имя"); builtin[n] = validate(p); } catch (e) { bad.push(n); } }
-      legacyNote = `из systems.json: ${Object.keys(builtin).length}` + (bad.length ? `; не принято: ${bad.join(", ")}` : "");
-    } catch (e) { legacyNote = "⚠ systems.json повреждён (ошибка JSON): " + e.message; }
+      const r = await fetch("systems/" + encodeURIComponent(fn) + "?t=" + Date.now(), { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      geoids[key] = parseGGF(await r.arrayBuffer()); ok++;
+    } catch (e) { bad.push(`${fn} (${e.message})`); }
   }
+  return [ok ? `геоидов: ${ok}` : "", bad.length ? `геоид не принят: ${bad.join(", ")}` : ""].filter(Boolean).join("; ");
+}
+async function loadAll() {
+  const dropped = [];
+  try {
+    const d = JSON.parse(localStorage.getItem(LS) || "{}"); current = d.current || ""; ov = d.ov || {};
+    for (const [n, p] of Object.entries(d.systems || {})) { try { local[n] = validateCtp(p); } catch (e) { dropped.push(n); } }
+  } catch (e) {}
   const fileNote = await loadBuiltinFiles();
-  note = [fileNote, legacyNote].filter(Boolean).join("; ");
+  const geoNote = await loadGeoids();
+  for (const [n, v] of Object.entries(ov)) if (builtin[n]) Object.assign(builtin[n], v);
+  note = [fileNote, geoNote, dropped.length ? `удалены системы старого формата: ${dropped.join(", ")}` : ""].filter(Boolean).join("; ");
   refresh();
   if (!systems[current]) current = Object.keys(systems).sort()[0] || "";
   lsSave();
@@ -464,6 +386,9 @@ function setCurrent(name) { current = name; zoneSel = ""; lsSave(); }
 const $ = id => document.getElementById(id);
 const fmt = (v, d) => v.toFixed(d);
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function readBuf(file) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsArrayBuffer(file); });
+}
 function readFile(file) {
   return new Promise((res, rej) => {
     const r = new FileReader();
@@ -478,9 +403,7 @@ function readFile(file) {
 const inTelegram = () => !!(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);
 function showText(name, text) {
   $("dlgname").textContent = name;
-  $("dlghint").textContent = name === "systems.json"
-    ? "В Telegram скачивание недоступно. Нажмите «Копировать всё». Затем на GitHub: репозиторий → systems.json → значок карандаша → удалите старый текст, вставьте новый → Commit changes."
-    : `В Telegram скачивание недоступно. Нажмите «Копировать всё» и вставьте текст в файл ${name} (или отправьте себе в «Избранное»).`;
+  $("dlghint").textContent = `В Telegram скачивание недоступно. Нажмите «Копировать всё» и вставьте текст в файл ${name} (или отправьте себе в «Избранное»).`;
   $("dlgtext").value = text; $("dlg").style.display = "flex"; $("dlgtext").scrollTop = 0;
 }
 function download(name, text) {
@@ -495,17 +418,9 @@ async function copy(text, btn) {
   if (btn) { const o = btn.textContent; btn.textContent = "Скопировано"; setTimeout(() => btn.textContent = o, 1200); }
 }
 function validateCtp(p) {
-  const ok = p.ell && isFinite(p.ell.a) && isFinite(p.ell.rf) && p.seven && ["dX","dY","dZ","rx","ry","rz","K"].every(k => isFinite(p.seven[k])) && [p.cm, p.k0, p.fe, p.fn].every(isFinite);
+  const ok = p && p.type === "ctp" && p.ell && isFinite(p.ell.a) && isFinite(p.ell.rf) && p.seven && ["dX","dY","dZ","rx","ry","rz","K"].every(k => isFinite(p.seven[k])) && [p.cm, p.k0, p.fe, p.fn].every(isFinite);
   if (!ok) throw new Error("не хватает параметров системы из файла");
   if (!(p.cm > 0.3 && p.cm < 0.7)) throw new Error("осевой меридиан вне Беларуси");
-  return p;
-}
-function validate(p) {
-  if (p && p.type === "ctp") return validateCtp(p);
-  const ok = p && typeof p === "object" && ["mode","lon0","lat0","origin_ecef","s","R","c_src","c_dst","n_points","stats"].every(k => k in p);
-  if (!ok) throw new Error("не хватает полей параметров");
-  if (!Array.isArray(p.R) || p.R.length !== 3 || p.R.some(r => !Array.isArray(r) || r.length !== 3) || !Array.isArray(p.origin_ecef) || p.origin_ecef.length !== 3) throw new Error("неверная размерность R / origin_ecef");
-  if (!(p.lon0 > 20 && p.lon0 < 35 && p.lat0 > 50 && p.lat0 < 57)) throw new Error("центр системы вне Беларуси");
   return p;
 }
 
@@ -514,66 +429,18 @@ function renderSel() {
   const names = Object.keys(systems).sort();
   $("sel").innerHTML = names.length ? names.map(n => `<option value="${esc(n)}"${n === current ? " selected" : ""}>${esc(n)}${builtin[n] ? " (встроенная)" : ""}</option>`).join("") : `<option value="">— систем нет —</option>`;
   const p = systems[current];
-  $("status").innerHTML = (p ? (p.type === "ctp" ? ctpStatus(p) : `Точек в расчёте: ${p.n_points}, СКО ${fmt(p.stats.rms_plan_mm, 1)} мм (план), ${fmt(p.stats.rms_h_mm, 1)} мм (H). `) : "Добавьте систему: вкладка «Системы» → «Добавить систему» (файл .ctp или .dam). ") + (note ? `<span class="mut">(${esc(note)})</span>` : "");
+  $("status").innerHTML = (p ? ctpStatus(p) : "Добавьте систему: вкладка «Системы» → «Добавить систему» (файл .ctp или .dam). ") + (note ? `<span class="mut">(${esc(note)})</span>` : "");
   renderParams(); renderLid(); renderSysList();
-}
-function paramsText(name, p) {
-  if (p.type === "ctp") return ctpParamsText(name, p);
-  const q = sevenParams(p);
-  return [`7 параметров: ${name}`, `Исходная система: WGS84 (B, L, H эллипсоидальная)`,
-    `Начало локальной системы O (ENU): B0 = ${fmt(q.B0, 9)}°, L0 = ${fmt(q.L0, 9)}°, H0 = ${fmt(q.H0, 4)} м`, "",
-    `ΔX = ${fmt(q.T[0], 4)} м`, `ΔY = ${fmt(q.T[1], 4)} м`, `ΔH = ${fmt(q.T[2], 4)} м`,
-    `ωx = ${q.om_as >= 0 ? "+" : ""}${fmt(q.om_as, 4)}″`, `ωy = ${q.phi_as >= 0 ? "+" : ""}${fmt(q.phi_as, 4)}″`,
-    `ωz = ${q.ka_as >= 0 ? "+" : ""}${fmt(q.ka_as, 4)}″ (${q.ka_deg >= 0 ? "+" : ""}${fmt(q.ka_deg, 6)}°)`,
-    `m  = ${q.ppm >= 0 ? "+" : ""}${fmt(q.ppm, 4)} ppm (масштаб ${fmt(q.s, 9)})`, "",
-    "Модель: p_лок = ΔT + (1+m)·Rz(ωz)·Ry(ωy)·Rx(ωx)·p_ENU,",
-    "p_ENU — ENU-координаты точки от O (U дополнительно +(E²+N²)/2R — поправка за кривизну).",
-    "ΔT ≈ координаты точки O в местной системе. Углы — активные повороты; ωz не мал, малоугловое приближение недопустимо.",
-    `Точек: ${p.n_points}, СКО ${fmt(p.stats.rms_plan_mm, 1)} мм (план), ${fmt(p.stats.rms_h_mm, 1)} мм (H)`].join("\n");
 }
 function renderParams() {
   const p = systems[current];
-  if (!p) { $("parbox").innerHTML = `<span class="mut">Выберите или создайте систему.</span>`; return; }
-  if (p.type === "ctp") { renderCtpParams(p); return; }
-  const q = sevenParams(p), sg = v => (v >= 0 ? "+" : "");
-  const rows = [["B0 (начало O)", fmt(q.B0, 9) + "°"], ["L0 (начало O)", fmt(q.L0, 9) + "°"], ["H0 (начало O)", fmt(q.H0, 4) + " м"],
-    ["ΔX", fmt(q.T[0], 4) + " м"], ["ΔY", fmt(q.T[1], 4) + " м"], ["ΔH", fmt(q.T[2], 4) + " м"],
-    ["ωx", sg(q.om_as) + fmt(q.om_as, 4) + "″"], ["ωy", sg(q.phi_as) + fmt(q.phi_as, 4) + "″"],
-    ["ωz", sg(q.ka_as) + fmt(q.ka_as, 4) + "″ (" + sg(q.ka_deg) + fmt(q.ka_deg, 6) + "°)"],
-    ["m", sg(q.ppm) + fmt(q.ppm, 4) + " ppm"]];
-  $("parbox").innerHTML = `<b>${esc(current)}</b><table>${rows.map(r => `<tr><td>${r[0]}</td><td class="n">${r[1]}</td></tr>`).join("")}</table>
-  <div class="mut" style="margin-top:8px">p_лок = ΔT + (1+m)·Rz(ωz)·Ry(ωy)·Rx(ωx)·p_ENU. p_ENU — ENU от точки O, U с поправкой +(E²+N²)/2R за кривизну. ΔT ≈ координаты O в местной системе. Углы — активные повороты; ωz не мал, малоугловое приближение недопустимо.</div>`;
-}
-let zoneSel = "";   // "" = авто по положению системы
-const zoneOf = p => zoneSel ? +zoneSel : Math.floor(((p.type === "ctp" ? (ctpCenter.lon !== "" && isFinite(+ctpCenter.lon) ? +ctpCenter.lon : deg(p.cm)) : p.lon0) + 180) / 6) + 1;
-function lidText(name, p, only4) {
-  if (p.type === "ctp") return ctpLidText(name, p, only4);
-  const q = lidar360Params(p, zoneOf(p)), T = q.test, f = (v, d) => v.toFixed(d);
-  const four = [`dX (m) = ${f(q.dX, 4)}`, `dY (m) = ${f(q.dY, 4)}`, `Rotation (″) = ${f(q.rot_as, 6)}`, `Scale (ppm) = ${f(q.ppm, 6)}`];
-  if (only4) return [`Plan Transformation → Four Parameters, система «${name}», цель UTM ${q.zone}N`, ...four].join("\n");
-  return [`LiDAR360, система «${name}»`, `Цель в окне: WGS 84 / UTM zone ${q.zone}N (оставить), Datum Transformation нулевой`, "",
-    `Plan Transformation → Four Parameters (вращение вокруг E = 0, N = 0):`, ...four, "",
-    `Height fitting:`, `константа: dH = ${f(q.dH, 4)} м`,
-    `плоскость: H_мск = H + c0 + a·(E − E0) + b·(N − N0)`,
-    `c0 = ${f(q.c0, 4)}, a = ${q.a.toExponential(4)}, b = ${q.b.toExponential(4)}, E0 = ${f(q.E0, 3)}, N0 = ${f(q.N0, 3)}`, "",
-    `Контроль: UTM ${q.zone}N  E = ${f(T.E, 4)}, N = ${f(T.N, 4)}, H = ${f(T.h, 1)}  →  x = ${f(T.x, 4)}, y = ${f(T.y, 4)}, H = ${f(T.H, 4)} (по плоскости)`,
-    `Формула: x = dX + (1+m)(E·cosα − N·sinα), y = dY + (1+m)(E·sinα + N·cosα). Если контроль не сошёлся, смените знак Rotation.`,
-    `Параметры верны только на территории объекта. Поворот и масштаб вводите со всеми знаками: ошибка 0,0001″ даёт около 3 мм.`].join("\n");
+  if (!p) { $("parbox").innerHTML = `<span class="mut">Выберите или добавьте систему.</span>`; return; }
+  renderCtpParams(p);
 }
 function renderLid() {
   const p = systems[current];
   if (!p) { $("lidbox").innerHTML = `<span class="mut">Выберите систему.</span>`; return; }
-  if (p.type === "ctp") { renderCtpLid(p); return; }
-  const q = lidar360Params(p, zoneOf(p)), T = q.test, f = (v, d) => v.toFixed(d);
-  const rows = arr => `<table>${arr.map(r => `<tr><td>${r[0]}</td><td class="n" data-copy="${r[2] || r[1]}">${r[1]}</td></tr>`).join("")}</table>`;
-  $("lidbox").innerHTML = `<b>${esc(current)}</b>
-  <div class="row"><span>Цель в LiDAR360: WGS 84 / UTM zone</span><select id="zone" style="width:auto"><option value=""${zoneSel === "" ? " selected" : ""}>авто (${q.zone}N)</option>${[34, 35, 36].map(z => `<option value="${z}"${+zoneSel === z ? " selected" : ""}>${z}N</option>`).join("")}</select></div>
-  <div class="mut">Параметры ниже верны только для выбранной зоны: она должна совпадать с целевой системой в окне LiDAR360.</div>
-  <h2>Plan Transformation → Four Parameters</h2>${rows([["dX (m)", f(q.dX, 4)], ["dY (m)", f(q.dY, 4)], ["Rotation (″)", f(q.rot_as, 6)], ["Scale (ppm)", f(q.ppm, 6)]])}
-  <div class="mut">Вращение вокруг E = 0, N = 0. Вводите все знаки: ошибка 0,0001″ в повороте даёт около 3 мм.</div>
-  <h2>Height fitting</h2>${rows([["константа dH (m)", f(q.dH, 4)], ["плоскость: c0", f(q.c0, 4)], ["a (по E)", q.a.toExponential(4)], ["b (по N)", q.b.toExponential(4)], ["E0", f(q.E0, 3)], ["N0", f(q.N0, 3)]])}
-  <div class="mut">Плоскость: H_мск = H + c0 + a·(E − E0) + b·(N − N0). Если во вкладке только сдвиг, вводите dH.</div>
-  <h2>Контрольная точка</h2><div class="mut">UTM ${q.zone}N: E = ${f(T.E, 4)}, N = ${f(T.N, 4)}, H = ${f(T.h, 1)}<br>должно получиться x = ${f(T.x, 4)}, y = ${f(T.y, 4)}, H = ${f(T.H, 4)}<br>(WGS84: lon ${T.lon}, lat ${T.lat}, H ${T.h}). Если не сошлось, смените знак Rotation.</div>`;
+  renderCtpLid(p);
 }
 let ctpCenter = { lon: "", lat: "", size: 600 };
 const dirName = d => d === "fwd" ? "прямое (WGS84 → местная)" : "обратное (параметры заданы местная → WGS84)";
@@ -581,8 +448,7 @@ const convName = c => c === "coordframe" ? "coordinate frame" : "position vector
 const ctpVar = p => `${dirName(p.dir || "inv")}, ${convName(p.conv || "posvec")}`;
 const ctpStatus = p => `Система из файла ${p.src.toUpperCase()}${p.title ? " «" + esc(p.title) + "»" : ""}: эллипсоид Красовского, Гаусс–Крюгер. Знаки/направление параметров: ${ctpVar(p)}${p.conv_confirmed ? " (подтверждено контрольными точками)" : " (по косвенным признакам, контрольной точкой не подтверждено)"}. `;
 function sysSub(p) {
-  return p.type === "ctp" ? `из файла ${p.src.toUpperCase()} · ${convName(p.conv || "posvec")}, ${p.dir === "fwd" ? "прямое" : "обратное"} направление${p.conv_confirmed ? " ✓" : " (не подтв.)"}`
-    : `${p.n_points} точек, СКО ${fmt(p.stats.rms_plan_mm, 1)} / ${fmt(p.stats.rms_h_mm, 1)} мм`;
+  return `из файла ${p.src.toUpperCase()} · ${convName(p.conv || "posvec")}, ${p.dir === "fwd" ? "прямое" : "обратное"} направление${p.conv_confirmed ? " ✓" : " (не подтв.)"}`;
 }
 function ctpRows(p) {
   const as = 180 / Math.PI * 3600, q = p.seven;
@@ -592,7 +458,7 @@ function ctpRows(p) {
     ["Смещение X (север)", fmt(p.fn, 4) + " м"], ["Смещение Y (восток)", fmt(p.fe, 4) + " м"],
     ["dX", fmt(q.dX, 4) + " м"], ["dY", fmt(q.dY, 4) + " м"], ["dZ", fmt(q.dZ, 4) + " м"],
     ["ωx", fmt(q.rx * as, 8) + "″"], ["ωy", fmt(q.ry * as, 8) + "″"], ["ωz", fmt(q.rz * as, 8) + "″"], ["m", fmt(q.K * 1e6, 6) + " ppm"],
-    ["Геоид", p.geoid ? esc(p.geoid) + " (не применяется)" : "не задан"]];
+    ["Геоид", p.geoid ? esc(p.geoid) + (geoidOf(p) ? " — подключён (нормальные высоты H = h − N)" : " — не найден: положите файл в папку systems или загрузите на вкладке «Системы»") : "не задан"]];
 }
 function ctpParamsText(name, p) {
   return [`Система «${name}» (из файла ${p.src.toUpperCase()})`, ...ctpRows(p).map(r => `${r[0]}: ${r[1].replace(/<[^>]+>/g, "")}`),
@@ -601,20 +467,22 @@ function ctpParamsText(name, p) {
 }
 function renderCtpParams(p) {
   $("parbox").innerHTML = `<b>${esc(current)}</b><table>${ctpRows(p).map(r => `<tr><td>${r[0]}</td><td class="n">${r[1]}</td></tr>`).join("")}</table>
-  <div class="mut" style="margin-top:8px">Цепочка: WGS84 → XYZ → 7 параметров Бурса–Вольфа → эллипсоид Красовского → Гаусс–Крюгер. X — на север, Y — на восток. Высота после пересчёта эллипсоидальная (Красовского), геоид не применяется.</div>
+  <div class="mut" style="margin-top:8px">Цепочка: WGS84 → XYZ → 7 параметров Бурса–Вольфа → эллипсоид Красовского → Гаусс–Крюгер. X — на север, Y — на восток. Высота: нормальная H = h(WGS84) − N, если подключён геоид; иначе эллипсоидальная Красовского (смысла как высота не имеет).</div>
   <h2>Трактовка 7 параметров</h2>
   <div class="${p.conv_confirmed ? "ok" : "warn"}">${esc(ctpVar(p))}${p.conv_confirmed ? " — подтверждено контрольными точками" : " — выбрано по косвенным признакам, контрольной точкой не подтверждено"}</div>
   <div class="mut">В файле не сказано, как трактовать знаки поворотов и в какую сторону заданы параметры; варианты различаются на сотни метров. По умолчанию принято «обратное направление, position vector»: так два разных файла этой местности сходятся друг с другом до миллиметров и с официальным переходом на СК-42 до нескольких метров, а три других варианта дают отклонения от 44 до 340 м.</div>
   <h2>Контрольные точки</h2>
-  <div class="mut">Чтобы подтвердить выбор, вставьте точки с известными координатами в этой системе (из tSurvey): <b>метка lon lat H X(север) Y(восток)</b>. Достаточно одной точки; страница проверит все четыре варианта.</div>
+  <div class="mut">Чтобы подтвердить выбор, вставьте точки с известными координатами в этой системе (из tSurvey): <b>метка lon lat H X(север) Y(восток) [H в системе]</b>. Достаточно одной точки; страница проверит все четыре варианта. Если добавить седьмое число (высоту в системе), заодно проверится геоид.</div>
   <textarea id="ctrl" placeholder="K1 27.2167 53.4667 200.0 5915835.338 2201179.105"></textarea>
   <div class="row"><button id="chk">Проверить и выбрать вариант</button></div>
   <div id="chkres"></div>`;
 }
 function ctpSetConv(p, v, confirmed) {
-  if (builtin[current]) { $("chkres").innerHTML = `<div class="warn">Это встроенная система (из systems.json): добавьте в её описание <code>"conv": "${v.conv}", "dir": "${v.dir}", "conv_confirmed": ${confirmed}</code> и загрузите файл в репозиторий.</div>`; return; }
-  p.conv = v.conv; p.dir = v.dir; p.conv_confirmed = confirmed; saveLocal(current, p); renderSel();
-  $("chkres").innerHTML = `<div class="ok">Выбрано: ${esc(dirName(v.dir))}, ${convName(v.conv)}${confirmed ? " (подтверждено контрольными точками)" : ""}.</div>`;
+  const val = { conv: v.conv, dir: v.dir, conv_confirmed: confirmed };
+  if (builtin[current]) { ov[current] = val; Object.assign(p, val); lsSave(); }
+  else { Object.assign(p, val); saveLocal(current, p); }
+  renderSel();
+  $("chkres").innerHTML = `<div class="ok">Выбрано: ${esc(dirName(v.dir))}, ${convName(v.conv)}${confirmed ? " (подтверждено контрольными точками)" : ""}. Сохранено в этом браузере.</div>`;
 }
 function ctpCheck(p) {
   const rows = parseCtrl($("ctrl").value), box = $("chkres");
@@ -622,13 +490,19 @@ function ctpCheck(p) {
   const r = checkConv(p, rows), f = x => x < 1000 ? fmt(x, 3) : fmt(x, 0);
   const lab = v => `${v.dir === "fwd" ? "прямое" : "обратное"} · ${convName(v.conv)}`;
   const tab = `<table>${Object.values(r.variants).sort((a, b) => a.rms - b.rms).map(v => `<tr><td>${lab(v)}</td><td class="n">СКО ${f(v.rms)} м, max ${f(v.max)} м</td></tr>`).join("")}</table>`;
-  if (r.clear) { ctpSetConv(p, r.best, true); box.insertAdjacentHTML("afterbegin", tab); }
-  else if (r.swapped) box.innerHTML = tab + `<div class="warn">Похоже, X и Y в ваших точках перепутаны местами: введите X (север), затем Y (восток).</div>`;
+  const geo = geoidOf(p), hr = rows.filter(x => x.H !== null && geo && isFinite(geoidN(geo, x.lon, x.lat)));
+  const hnote = hr.length ? (() => { const d = hr.map(x => x.h - geoidN(geo, x.lon, x.lat) - x.H), mean = d.reduce((a, b) => a + b, 0) / d.length; return `<div class="mut">Высота (h − N по геоиду) против вашей H: среднее расхождение ${fmt(mean * 100, 1)} см, наибольшее ${fmt(Math.max(...d.map(Math.abs)) * 100, 1)} см (точек: ${hr.length}).</div>`; })() : "";
+  if (r.clear) {
+    const typed = $("ctrl").value; ctpSetConv(p, r.best, true);          // перерисовка вкладки пересоздаёт поля
+    $("ctrl").value = typed; const b2 = $("chkres"); b2.insertAdjacentHTML("afterbegin", tab); b2.insertAdjacentHTML("beforeend", hnote);
+  }
+  else if (r.swapped) box.innerHTML = tab + hnote + `<div class="warn">Похоже, X и Y в ваших точках перепутаны местами: введите X (север), затем Y (восток).</div>`;
   else box.innerHTML = tab + `<div class="bad">Ни один вариант не сходится (нужно меньше 1 м). Проверьте точки; если они верны, значит, дело не в знаках и направлении (тип проекции, смещения, высота начала), пришлите данные.</div>`;
 }
 function ctpLidQ(p) {
   const c = ctpCenter; if (c.lon === "" || c.lat === "" || !isFinite(+c.lon) || !isFinite(+c.lat)) return null;
-  return lidar360Params(p, zoneSel ? +zoneSel : undefined, { lon0: +c.lon, lat0: +c.lat, size: +c.size || 600 });
+  const geo = geoidOf(p);
+  return lidar360Params(p, zoneSel ? +zoneSel : undefined, { lon0: +c.lon, lat0: +c.lat, size: +c.size || 600, dhFn: geo ? (lo, la) => -geoidN(geo, lo, la) : null });
 }
 function ctpLidText(name, p, only4) {
   const q = ctpLidQ(p); if (!q) return "Для системы из файла укажите центр объекта и выберите конвенцию поворотов.";
@@ -638,7 +512,7 @@ function ctpLidText(name, p, only4) {
     `Plan Transformation → Four Parameters (вращение вокруг E = 0, N = 0):`, ...four, "",
     `Контроль: UTM ${q.zone}N  E = ${f(q.test.E, 4)}, N = ${f(q.test.N, 4)}  →  x = ${f(q.test.x, 4)} (восток, Y СК-63), y = ${f(q.test.y, 4)} (север, X СК-63)`,
     `Порядок осей: в облаке X = восток, Y = север, то есть X и Y СК-63 меняются местами (поворот, масштаб и сдвиг не умеют менять оси).`,
-    `Высота: для этой системы определяется геоидом ${p.geoid || ""}, здесь не рассчитывается.`,
+    ...(q.dH !== null ? [`Height fitting (H_местная = h_WGS84 + поправка):`, `константа: dH = ${f(q.dH, 4)} м`, `плоскость: H = h + c0 + a·(E − E0) + b·(N − N0): c0 = ${f(q.c0, 4)}, a = ${q.a.toExponential(4)}, b = ${q.b.toExponential(4)}, E0 = ${f(q.E0, 3)}, N0 = ${f(q.N0, 3)}`] : [`Height fitting: геоид ${p.geoid || ""} не подключён, не рассчитывается.`]),
     `Параметры верны только в районе центра объекта (${ctpCenter.lon}, ${ctpCenter.lat}), размер ${ctpCenter.size} м.`].join("\n");
 }
 function renderCtpLid(p) {
@@ -652,42 +526,40 @@ function renderCtpLid(p) {
   else html += `<div class="row"><span>Цель в LiDAR360: WGS 84 / UTM zone</span><select id="zone" style="width:auto"><option value=""${zoneSel === "" ? " selected" : ""}>авто (${q.zone}N)</option>${[34, 35, 36].map(z => `<option value="${z}"${+zoneSel === z ? " selected" : ""}>${z}N</option>`).join("")}</select></div>
    <h2>Plan Transformation → Four Parameters</h2>${rows([["dX (m)", f(q.dX, 4)], ["dY (m)", f(q.dY, 4)], ["Rotation (″)", f(q.rot_as, 6)], ["Scale (ppm)", f(q.ppm, 6)]])}
    <div class="mut">Вращение вокруг E = 0, N = 0. Вводите все знаки: ошибка 0,0001″ в повороте даёт около 3 мм.</div>
-   <h2>Контрольная точка</h2><div class="mut">UTM ${q.zone}N: E = ${f(q.test.E, 4)}, N = ${f(q.test.N, 4)}<br>должно получиться x (восток) = ${f(q.test.x, 4)}, y (север) = ${f(q.test.y, 4)}<br>(WGS84: lon ${q.test.lon}, lat ${q.test.lat}). Если не сошлось, смените знак Rotation.</div>
+   <h2>Контрольная точка</h2><div class="mut">UTM ${q.zone}N: E = ${f(q.test.E, 4)}, N = ${f(q.test.N, 4)}<br>должно получиться x (восток) = ${f(q.test.x, 4)}, y (север) = ${f(q.test.y, 4)}<br>(WGS84: lon ${q.test.lon}, lat ${q.test.lat}). Если не сошлось, смените знак Rotation.${q.dH !== null ? `<br>Высота: H = h + ${f(q.test.H_off, 4)}` : ""}</div>
    <div class="mut"><b>Порядок осей:</b> в облаке LiDAR360 X — восток, Y — север, поэтому в результате x = Y СК-63 (восток), y = X СК-63 (север). Плановая трансформация (поворот, масштаб, сдвиг) не умеет менять оси местами: «X на север» таким способом получить нельзя.</div>
-   <div class="mut">Высоты не рассчитываются: для этой системы они определяются геоидом ${esc(p.geoid || "")}.</div>`;
+   <h2>Height fitting</h2>${q.dH !== null ? rows([["константа dH (m)", f(q.dH, 4)], ["плоскость: c0", f(q.c0, 4)], ["a (по E)", q.a.toExponential(4)], ["b (по N)", q.b.toExponential(4)], ["E0", f(q.E0, 3)], ["N0", f(q.N0, 3)]]) + `<div class="mut">H_местная = h(WGS84) + dH (или плоскость: h + c0 + a·(E − E0) + b·(N − N0)); поправка = −N по геоиду ${esc(p.geoid || "")}. Расхождение с геоидом: константа ${f(q.rms_h_const_mm, 1)} мм, плоскость ${f(q.rms_h_plane_mm, 2)} мм.</div>` : `<div class="mut">Геоид ${esc(p.geoid || "")} не подключён: положите файл в папку systems или загрузите на вкладке «Системы». Тогда здесь появятся параметры Height fitting.</div>`}`;
   $("lidbox").innerHTML = html;
 }
 function renderSysList() {
   const names = Object.keys(systems).sort();
   $("syslist").innerHTML = names.length ? names.map(n => { const p = systems[n], b = !!builtin[n];
-    return `<div class="card sys"><div><b>${esc(n)}</b>${n === current ? " ▶" : ""}<div class="mut">${b ? "встроенная" : "локальная (только это устройство)"} · ${sysSub(p)}</div></div>
-    <div class="row" style="margin:0"><button class="sec" data-a="use" data-n="${esc(n)}">Выбрать</button><button class="sec" data-a="exp" data-n="${esc(n)}">Экспорт</button>${b ? "" : `<button class="del" data-a="del" data-n="${esc(n)}">Удалить</button>`}</div></div>`; }).join("")
+    return `<div class="card sys"><div><b>${esc(n)}</b>${n === current ? " ▶" : ""}<div class="mut">${b ? "встроенная" : "локальная (только это устройство)"} · ${esc(sysSub(p))}</div></div>
+    <div class="row" style="margin:0"><button class="sec" data-a="use" data-n="${esc(n)}">Выбрать</button>${b ? "" : `<button class="del" data-a="del" data-n="${esc(n)}">Удалить</button>`}</div></div>`; }).join("")
     : `<div class="mut">Пока нет систем.</div>`;
 }
 
-// ===== Действия =====
+// ===== Пересчёт =====
 function convert() {
   const p = systems[current], warn = $("warn"); warn.innerHTML = ""; $("out").value = "";
-  if (!p) { warn.innerHTML = `<div class="bad">Сначала выберите или создайте систему.</div>`; return; }
-  const ctp = p.type === "ctp";
+  if (!p) { warn.innerHTML = `<div class="bad">Сначала выберите или добавьте систему.</div>`; return; }
   const rows = parsePoints($("in").value);
   if (!rows.length) { warn.innerHTML = `<div class="bad">Не нашёл точек. Формат: метка lon lat H</div>`; return; }
   if (Math.min(...rows.map(r => r.v[0])) > 45) { warn.innerHTML = `<div class="bad">Похоже, колонки перепутаны: ожидаю lon lat H (долгота первой).</div>`; return; }
   let extra = "";
-  if (!ctp) {
-    const d = rows.map(r => distKm(p, r.v[0], r.v[1]));
-    if (Math.max(...d) > 50) { warn.innerHTML = `<div class="bad">Есть точки дальше 50 км от центра системы — пересчёт не имеет смысла. Проверьте систему и данные.</div>`; return; }
-    const far = d.filter(x => x > 5).length;
-    if (far) extra = `<div class="warn">⚠ ${far} точек дальше 5 км от объекта — экстраполяция, точность не гарантируется.</div>`;
-  } else {
-    const off = rows.filter(r => Math.abs(r.v[0] - deg(p.cm)) > 3.5).length;
-    if (off) extra += `<div class="warn">⚠ ${off} точек дальше 3,5° от осевого меридиана системы (${fmt(deg(p.cm), 4)}°): вне зоны проекции.</div>`;
-    if (!p.conv_confirmed) extra += `<div class="warn">⚠ Трактовка 7 параметров (${esc(ctpVar(p))}) выбрана по косвенным признакам и не подтверждена контрольной точкой. Рекомендуется проверить: вкладка «7 параметров» → «Контрольные точки».</div>`;
-    extra += `<div class="mut">X — на север, Y — на восток; H — эллипсоидальная высота Красовского (не нормальная: геоид ${esc(p.geoid || "не задан")} не применяется).</div>`;
-  }
-  $("out").value = rows.map(r => { const o = toLocal(p, ...r.v); return `${r.label}\t${fmt(o[0], 3)}\t${fmt(o[1], 3)}\t${fmt(o[2], 3)}`; }).join("\n") + "\n";
+  const off = rows.filter(r => Math.abs(r.v[0] - deg(p.cm)) > 3.5).length;
+  if (off) extra += `<div class="warn">⚠ ${off} точек дальше 3,5° от осевого меридиана системы (${fmt(deg(p.cm), 4)}°): вне зоны проекции.</div>`;
+  if (!p.conv_confirmed) extra += `<div class="warn">⚠ Трактовка 7 параметров (${esc(ctpVar(p))}) выбрана по косвенным признакам и не подтверждена контрольной точкой. Рекомендуется проверить: вкладка «7 параметров» → «Контрольные точки».</div>`;
+  const geo = geoidOf(p); let noGrid = 0;
+  extra += `<div class="mut">X — на север, Y — на восток; ` + (geo ? `H — нормальная высота: h(WGS84) − N, геоид ${esc(p.geoid)}.` : `геоид ${esc(p.geoid || "не задан")} не подключён, H — эллипсоидальная высота Красовского (как высота не годится).`) + `</div>`;
+  $("out").value = rows.map(r => {
+    const o = ctpToLocal(p, ...r.v); let H = o[2];
+    if (geo) { const N = geoidN(geo, r.v[0], r.v[1]); if (isFinite(N)) H = r.v[2] - N; else noGrid++; }
+    return `${r.label}\t${fmt(o[0], 3)}\t${fmt(o[1], 3)}\t${fmt(H, 3)}`; }).join("\n") + "\n";
+  if (noGrid) extra += `<div class="warn">⚠ ${noGrid} точек вне сетки геоида: для них H — эллипсоидальная Красовского.</div>`;
   warn.innerHTML = `<div class="ok">Пересчитано точек: ${rows.length}</div>` + extra;
 }
+
 // ===== События =====
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
@@ -700,46 +572,41 @@ $("dlgclose").onclick = () => { $("dlg").style.display = "none"; };
 $("dlg").onclick = e => { if (e.target === $("dlg")) $("dlg").style.display = "none"; };
 $("cp").onclick = e => copy($("out").value, e.target);
 $("dl").onclick = () => $("out").value && download((current || "msk") + "_result.txt", $("out").value);
-$("cpar").onclick = e => systems[current] && copy(paramsText(current, systems[current]), e.target);
-$("clid").onclick = e => systems[current] && copy(lidText(current, systems[current], false), e.target);
-$("c4").onclick = e => systems[current] && copy(lidText(current, systems[current], true), e.target);
+$("cpar").onclick = e => systems[current] && copy(ctpParamsText(current, systems[current]), e.target);
+$("clid").onclick = e => systems[current] && copy(ctpLidText(current, systems[current], false), e.target);
+$("c4").onclick = e => systems[current] && copy(ctpLidText(current, systems[current], true), e.target);
 $("lidbox").onchange = e => { if (e.target.id === "zone") { zoneSel = e.target.value; renderLid(); } };
-$("parbox").onclick = e => { const b = e.target.closest("button"); const p = systems[current]; if (!b || !p || p.type !== "ctp") return; if (b.id === "chk") ctpCheck(p); };
+$("parbox").onclick = e => { const b = e.target.closest("button"); const p = systems[current]; if (!b || !p) return; if (b.id === "chk") ctpCheck(p); };
 $("lidbox").onclick = e => {
-  if (e.target.id === "cl-go") { ctpCenter = { lon: $("cl-lon").value.trim().replace(",", "."), lat: $("cl-lat").value.trim().replace(",", "."), size: $("cl-size").value.trim() || 600 }; renderLid(); return; } const c = e.target.closest("td.n"); if (c && c.dataset.copy) copy(c.dataset.copy, null).then(() => { const o = c.textContent; c.textContent = "✓ скопировано"; setTimeout(() => c.textContent = o, 900); }); };
-for (const [fid, tid] of [["inf", "in"]])
-  $(fid).onchange = async e => { const f = e.target.files[0]; if (f) $(tid).value = await readFile(f); e.target.value = ""; };
+  if (e.target.id === "cl-go") { ctpCenter = { lon: $("cl-lon").value.trim().replace(",", "."), lat: $("cl-lat").value.trim().replace(",", "."), size: $("cl-size").value.trim() || 600 }; renderLid(); return; }
+  const c = e.target.closest("td.n"); if (c && c.dataset.copy) copy(c.dataset.copy, null).then(() => { const o = c.textContent; c.textContent = "✓ скопировано"; setTimeout(() => c.textContent = o, 900); });
+};
+$("inf").onchange = async e => { const f = e.target.files[0]; if (f) $("in").value = await readFile(f); e.target.value = ""; };
 const impMsg = (cls, html) => { $("impmsg").innerHTML = `<div class="card ${cls}">${html}</div>`; };
 $("imp").onchange = async e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
   try {
-    const txt = await readFile(f), stem = f.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60) || "system";
-    let entries;
-    if (/\.ctp$/i.test(f.name)) entries = [[stem, parseCTP(txt)]];
-    else if (/\.dam$/i.test(f.name)) entries = [[stem, parseDAM(txt, f.name)]];
-    else { const d = JSON.parse(txt); entries = (d && typeof d === "object" && ("R" in d || d.type === "ctp")) ? [[stem, d]] : Object.entries(d || {}); }
-    const added = [], skipped = [], notes = [];
-    for (const [n, p] of entries) {
-      try {
-        if (!NAME_RE.test(n)) throw new Error("имя"); if (builtin[n]) throw new Error("занято встроенной");
-        saveLocal(n, validate(p)); added.push(n);
-        if (p.type === "ctp") {
-          if (p.unsupported && p.unsupported.length) notes.push(`⚠ в файле включено, но не поддерживается: ${p.unsupported.join(", ")}. Результат может не совпасть с программой, откуда файл.`);
-          if (p.ellAssumed) notes.push("Эллипсоид в .dam не задан явно, принят Красовский.");
-          notes.push("Принята трактовка «обратное направление, position vector» (согласуется с СК-42 и между файлами); подтвердить контрольной точкой можно на вкладке «7 параметров».");
-          notes.push(`Система локальная (только этот браузер). Чтобы она была доступна всем и везде, положите файл ${f.name} в папку systems репозитория.`);
-        }
-      } catch (err) { skipped.push(`${n} (${err.message})`); }
+    if (/\.ggf$/i.test(f.name)) {
+      const g = parseGGF(await readBuf(f)); geoids[f.name.toUpperCase()] = g; renderSel();
+      impMsg("ok", `Геоид загружен: ${esc(f.name)} (${esc(g.name)}). Он действует, пока открыта страница. Чтобы подключался всегда, положите файл в папку systems репозитория.`); return;
     }
-    renderSel();
-    if (!added.length) throw new Error(skipped.length ? "ничего не загружено: " + skipped.join("; ") : "файл пуст");
-    impMsg("ok", `Загружено: ${esc(added.join(", "))}.` + (skipped.length ? `<br>Пропущено: ${esc(skipped.join("; "))}` : "") + notes.map(x => `<br>${esc(x)}`).join(""));
+    if (!/\.(ctp|dam)$/i.test(f.name)) throw new Error("поддерживаются файлы систем .ctp, .dam и геоид .ggf");
+    const txt = await readFile(f), stem = f.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60) || "system";
+    if (!NAME_RE.test(stem)) throw new Error("недопустимое имя файла");
+    if (builtin[stem]) throw new Error(`имя «${stem}» занято встроенной системой (файл в папке systems); переименуйте файл`);
+    const p = validateCtp(/\.ctp$/i.test(f.name) ? parseCTP(txt) : parseDAM(txt, f.name));
+    saveLocal(stem, p); renderSel();
+    const notes = [];
+    if (p.unsupported && p.unsupported.length) notes.push(`⚠ в файле включено, но не поддерживается: ${p.unsupported.join(", ")}. Результат может не совпасть с программой, откуда файл.`);
+    if (p.ellAssumed) notes.push("Эллипсоид в .dam не задан явно, принят Красовский.");
+    notes.push("Принята трактовка «обратное направление, position vector» (согласуется с СК-42 и между файлами); подтвердить контрольной точкой можно на вкладке «7 параметров».");
+    notes.push(`Система локальная (только этот браузер). Чтобы она была доступна всем и везде, положите файл ${f.name} в папку systems репозитория.`);
+    impMsg("ok", `Загружено: ${esc(stem)}.` + notes.map(x => `<br>${esc(x)}`).join(""));
   } catch (err) { impMsg("bad", "Файл не принят: " + esc(err.message)); }
 };
 $("syslist").onclick = e => {
   const b = e.target.closest("button"); if (!b) return; const n = b.dataset.n;
   if (b.dataset.a === "use") { setCurrent(n); renderSel(); }
-  else if (b.dataset.a === "exp") download(n + ".json", JSON.stringify(systems[n], null, 1));
   else if (b.dataset.a === "del") { if (confirm(`Удалить систему «${n}»?`)) { removeLocal(n); renderSel(); } }
 };
 loadAll().then(renderSel);

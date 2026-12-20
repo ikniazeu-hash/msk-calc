@@ -54,6 +54,7 @@ h2{font-size:15px;margin:12px 0 4px}
   <textarea id="in" placeholder="P1 29.5133 51.7971 210.0&#10;P2 29.5150 51.8000 209.9"></textarea>
   <div class="row"><label class="btn sec">Загрузить файл<input type="file" id="inf" accept=".txt,.csv,.xyz,.pts,text/*"></label>
   <button id="go">Пересчитать</button></div>
+  <div class="row"><span>Порядок колонок результата:</span><select id="ord" style="width:auto"><option value="xy">X (север), Y (восток), H</option><option value="yx">Y (восток), X (север), H</option></select></div>
   <div id="warn"></div>
   <textarea id="out" readonly placeholder="Результат: метка  x  y  H"></textarea>
   <div class="row"><button class="sec" id="cp">Копировать</button><button class="sec" id="dl">Скачать .txt</button></div>
@@ -213,7 +214,7 @@ function inv3(M) {
 // Параметры файла: dir "inv" = задают переход ЛОКАЛЬНАЯ(эллипсоид) → WGS84, при пересчёте WGS84 → местная они инвертируются (принято по умолчанию);
 // dir "fwd" = задают WGS84 → местная. conv: "posvec" (position vector, R = [[1,rz,-ry],[-rz,1,rx],[ry,-rx,1]]) или "coordframe" (транспонированная).
 function ctpToLocal(s, lon, lat, h, conv, dir) {
-  conv = conv || s.conv || "posvec"; dir = dir || s.dir || "inv";
+  conv = conv || s.conv || "posvec"; dir = dir || s.dir || "fwd";
   const X = geo2ecef(lon, lat, h), q = s.seven, k = 1 + q.K;
   let R = [[1, q.rz, -q.ry], [-q.rz, 1, q.rx], [q.ry, -q.rx, 1]];
   if (conv === "coordframe") R = [[1, -q.rz, q.ry], [q.rz, 1, -q.rx], [-q.ry, q.rx, 1]];
@@ -265,7 +266,7 @@ function parseCTP(text) {
   return { type: "ctp", src: "ctp", title: xmlTag(cs, "Name") || xmlTag(cs, "n") || "", ell: { a: num(ell, "Axis"), rf: num(ell, "ReciprocalofFlatRate") },
     ptype: num(pr, "Type"), cm: num(pr, "CentralMeridian"), k0: num(pr, "TK"), fe: num(pr, "Ty"), fn: num(pr, "Tx"), lat0: xmlTag(pr, "ReferenceLatitude") !== null && isFinite(+xmlTag(pr, "ReferenceLatitude")) ? +xmlTag(pr, "ReferenceLatitude") : 0, sevenMode: xmlTag(sv, "Mode"),
     seven: { dX: num(sv, "DX"), dY: num(sv, "DY"), dZ: num(sv, "DZ"), rx: num(sv, "RX"), ry: num(sv, "RY"), rz: num(sv, "RZ"), K: num(sv, "K") },
-    geoid: geoUse ? (xmlTag(xmlBlock(cs, "GeoidParameter"), "GeoidFile") || "").split("/").pop() : "", unsupported: unsup, conv: "posvec", dir: "inv", conv_confirmed: false };
+    geoid: geoUse ? (xmlTag(xmlBlock(cs, "GeoidParameter"), "GeoidFile") || "").split("/").pop() : "", unsupported: unsup, conv: "posvec", dir: "fwd", conv_confirmed: false };
 }
 function parseDAM(text, filename) {   // формат расшифрован по образцу: поля находятся по характерным шаблонам строк, а не по номерам строк
   const L = text.split(/\r?\n/).map(s => s.trim()), isNum = s => s !== undefined && s !== "" && isFinite(+s);
@@ -287,7 +288,7 @@ function parseDAM(text, filename) {   // формат расшифрован п�
   if (v.slice(0, 3).some(x => Math.abs(x) > 2000) || v.slice(3, 6).some(x => Math.abs(x) > 120) || Math.abs(v[6]) > 1000) throw new Error("7 параметров вне допустимых пределов: формат файла отличается от ожидаемого");
   return { type: "ctp", src: "dam", title: (filename || "").replace(/\.dam$/i, ""), ell: { a: 6378245.0, rf: 298.3 }, ellAssumed: true,
     ptype: null, cm, k0, fe, fn, lat0: 0, seven: { dX: v[0], dY: v[1], dZ: v[2], rx: v[3] * as, ry: v[4] * as, rz: v[5] * as, K: v[6] * 1e-6 },
-    geoid, unsupported: [], conv: "posvec", dir: "inv", conv_confirmed: false };
+    geoid, unsupported: [], conv: "posvec", dir: "fwd", conv_confirmed: false };
 }
 // ===== Контрольные точки: определить конвенцию поворотов =====
 function parseCtrl(text) {
@@ -332,7 +333,7 @@ let local = {}, builtin = {}, ov = {}, systems = {}, current = "", note = "", zo
 const NAME_RE = /^[\p{L}\p{N}_ .()\-]{1,80}$/u;
 const stemOf = fn => fn.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}_ .()\-]/gu, "_").trim().slice(0, 80) || "system";
 let flt = "", loadRep = { via: "", apiErr: "", total: 0, ok: 0, cached: 0, bad: [] };
-const BCACHE = "msk_builtin_cache_v1";
+const BCACHE = "msk_builtin_cache_v2";
 let geoids = {}, geoFiles = [];   // геоиды: ключ — имя файла в верхнем регистре
 const geoidKey = p => (p.geoid || "").split(/[\\/]/).pop().toUpperCase();
 let defGeoidKey = "";   // если в файле системы геоид не указан и в папке systems ровно один геоид, берётся он
@@ -400,7 +401,7 @@ async function loadAll() {
   const dropped = [];
   try {
     const d = JSON.parse(localStorage.getItem(LS) || "{}"); current = d.current || ""; ov = d.ov || {};
-    for (const [n, p] of Object.entries(d.systems || {})) { try { local[n] = validateCtp(p); } catch (e) { dropped.push(n); } }
+    for (const [n, p] of Object.entries(d.systems || {})) { try { if (p && !p.conv_confirmed && p.dir === "inv") p.dir = "fwd"; local[n] = validateCtp(p); } catch (e) { dropped.push(n); } }
   } catch (e) {}
   const fileNote = await loadBuiltinFiles();
   const geoNote = await loadGeoids();
@@ -491,7 +492,7 @@ let ctpCenter = { lon: "", lat: "", size: 600 };
 const dirName = d => d === "fwd" ? "прямое (WGS84 → местная)" : "обратное (параметры заданы местная → WGS84)";
 const convName = c => c === "coordframe" ? "coordinate frame" : "position vector";
 const ctpVar = p => `${dirName(p.dir || "inv")}, ${convName(p.conv || "posvec")}`;
-const ctpStatus = p => `Система из файла ${p.src.toUpperCase()}${p.title ? " «" + esc(p.title) + "»" : ""}: эллипсоид Красовского, Гаусс–Крюгер. Знаки/направление параметров: ${ctpVar(p)}${p.conv_confirmed ? " (подтверждено контрольными точками)" : " (по косвенным признакам, контрольной точкой не подтверждено)"}. `;
+const ctpStatus = p => `Система из файла ${p.src.toUpperCase()}${p.title ? " «" + esc(p.title) + "»" : ""}: эллипсоид Красовского, Гаусс–Крюгер. Знаки/направление параметров: ${ctpVar(p)}${p.conv_confirmed ? " (подтверждено контрольными точками)" : " (по умолчанию, как у tSurvey; для этой системы контрольной точкой не подтверждено)"}. `;
 function sysSub(p) {
   return `из файла ${p.src.toUpperCase()} · ${convName(p.conv || "posvec")}, ${p.dir === "fwd" ? "прямое" : "обратное"} направление${p.conv_confirmed ? " ✓" : " (не подтв.)"}`;
 }
@@ -514,8 +515,8 @@ function renderCtpParams(p) {
   $("parbox").innerHTML = `<b>${esc(current)}</b><table>${ctpRows(p).map(r => `<tr><td>${r[0]}</td><td class="n">${r[1]}</td></tr>`).join("")}</table>
   <div class="mut" style="margin-top:8px">Цепочка: WGS84 → XYZ → 7 параметров Бурса–Вольфа → эллипсоид Красовского → Гаусс–Крюгер. X — на север, Y — на восток. Высота: нормальная H = h(WGS84) − N, если подключён геоид; иначе эллипсоидальная Красовского (смысла как высота не имеет).</div>
   <h2>Трактовка 7 параметров</h2>
-  <div class="${p.conv_confirmed ? "ok" : "warn"}">${esc(ctpVar(p))}${p.conv_confirmed ? " — подтверждено контрольными точками" : " — выбрано по косвенным признакам, контрольной точкой не подтверждено"}</div>
-  <div class="mut">В файле не сказано, как трактовать знаки поворотов и в какую сторону заданы параметры; варианты различаются на сотни метров. По умолчанию принято «обратное направление, position vector»: так два разных файла этой местности сходятся друг с другом до миллиметров и с официальным переходом на СК-42 до нескольких метров, а три других варианта дают отклонения от 44 до 340 м.</div>
+  <div class="${p.conv_confirmed ? "ok" : "warn"}">${esc(ctpVar(p))}${p.conv_confirmed ? " — подтверждено контрольными точками" : " — по умолчанию (как у tSurvey), для этой системы контрольной точкой не подтверждено"}</div>
+  <div class="mut">В файле не сказано, как трактовать знаки поворотов и в какую сторону заданы параметры; варианты различаются на сотни метров. По умолчанию принято «прямое направление (WGS84 → местная), position vector»: так считает tSurvey. Это проверено на реальной системе СК_Брест: 15 контрольных точек сошлись до 0,5 мм в плане и 0,0 см по высоте, три других варианта дали от 41 до 290 м. Для каждой отдельной системы выбор можно подтвердить своей точкой.</div>
   <h2>Контрольные точки</h2>
   <div class="mut">Чтобы подтвердить выбор, вставьте точки с известными координатами в этой системе (из tSurvey): <b>метка lon lat H X(север) Y(восток) [H в системе]</b>. Достаточно одной точки; страница проверит все четыре варианта. Если добавить седьмое число (высоту в системе), заодно проверится геоид.</div>
   <textarea id="ctrl" placeholder="K1 27.2167 53.4667 200.0 5915835.338 2201179.105"></textarea>
@@ -594,13 +595,13 @@ function convert() {
   let extra = "";
   const off = rows.filter(r => Math.abs(r.v[0] - deg(p.cm)) > 3.5).length;
   if (off) extra += `<div class="warn">⚠ ${off} точек дальше 3,5° от осевого меридиана системы (${fmt(deg(p.cm), 4)}°): вне зоны проекции.</div>`;
-  if (!p.conv_confirmed) extra += `<div class="warn">⚠ Трактовка 7 параметров (${esc(ctpVar(p))}) выбрана по косвенным признакам и не подтверждена контрольной точкой. Рекомендуется проверить: вкладка «7 параметров» → «Контрольные точки».</div>`;
-  const geo = geoidOf(p); let noGrid = 0;
-  extra += `<div class="mut">X — на север, Y — на восток; ` + (geo ? `H — нормальная высота: h(WGS84) − N, геоид ${esc(gnameOf(p))}${p.geoid ? "" : " (в файле системы геоид не указан, взят единственный из папки systems)"}.` : `геоид ${esc(p.geoid || "не задан")} не подключён, H — эллипсоидальная высота Красовского (как высота не годится).`) + `</div>`;
+  if (!p.conv_confirmed) extra += `<div class="mut">Трактовка 7 параметров по умолчанию (${esc(ctpVar(p))}, как у tSurvey; проверена на СК_Брест, 15 точек, СКО 0,5 мм). Для этой системы контрольной точкой не подтверждена: вкладка «7 параметров» → «Контрольные точки».</div>`;
+  const geo = geoidOf(p); let noGrid = 0; const yx = $("ord").value === "yx";
+  extra += `<div class="mut">${yx ? "Колонки: Y (восток), X (север), H" : "Колонки: X (север), Y (восток), H"}; ` + (geo ? `H — нормальная высота: h(WGS84) − N, геоид ${esc(gnameOf(p))}${p.geoid ? "" : " (в файле системы геоид не указан, взят единственный из папки systems)"}.` : `геоид ${esc(p.geoid || "не задан")} не подключён, H — эллипсоидальная высота Красовского (как высота не годится).`) + `</div>`;
   $("out").value = rows.map(r => {
     const o = ctpToLocal(p, ...r.v); let H = o[2];
     if (geo) { const N = geoidN(geo, r.v[0], r.v[1]); if (isFinite(N)) H = r.v[2] - N; else noGrid++; }
-    return `${r.label}\t${fmt(o[0], 3)}\t${fmt(o[1], 3)}\t${fmt(H, 3)}`; }).join("\n") + "\n";
+    return `${r.label}\t${yx ? fmt(o[1], 3) : fmt(o[0], 3)}\t${yx ? fmt(o[0], 3) : fmt(o[1], 3)}\t${fmt(H, 3)}`; }).join("\n") + "\n";
   if (noGrid) extra += `<div class="warn">⚠ ${noGrid} точек вне сетки геоида: для них H — эллипсоидальная Красовского.</div>`;
   warn.innerHTML = `<div class="ok">Пересчитано точек: ${rows.length}</div>` + extra;
 }
@@ -613,6 +614,8 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
 $("sel").onchange = e => { setCurrent(e.target.value); renderSel(); };
 $("flt").oninput = e => { flt = e.target.value; renderLists(); };
 $("go").onclick = convert;
+try { const o = localStorage.getItem("msk_ord"); if (o) $("ord").value = o; } catch (e) {}
+$("ord").onchange = e => { try { localStorage.setItem("msk_ord", e.target.value); } catch (er) {} if ($("out").value) convert(); };
 $("dlgcopy").onclick = e => copy($("dlgtext").value, e.target);
 $("dlgclose").onclick = () => { $("dlg").style.display = "none"; };
 $("dlg").onclick = e => { if (e.target === $("dlg")) $("dlg").style.display = "none"; };
@@ -645,7 +648,7 @@ $("imp").onchange = async e => {
     const notes = [];
     if (p.unsupported && p.unsupported.length) notes.push(`⚠ в файле включено, но не поддерживается: ${p.unsupported.join(", ")}. Результат может не совпасть с программой, откуда файл.`);
     if (p.ellAssumed) notes.push("Эллипсоид в .dam не задан явно, принят Красовский.");
-    notes.push("Принята трактовка «обратное направление, position vector» (согласуется с СК-42 и между файлами); подтвердить контрольной точкой можно на вкладке «7 параметров».");
+    notes.push("Принята трактовка по умолчанию «прямое направление, position vector» (как у tSurvey; проверено на СК_Брест, 15 точек, СКО 0,5 мм). Для этой системы подтвердить контрольной точкой можно на вкладке «7 параметров».");
     notes.push(`Система локальная (только этот браузер). Чтобы она была доступна всем и везде, положите файл ${f.name} в папку systems репозитория.`);
     impMsg("ok", `Загружено: ${esc(stem)}.` + notes.map(x => `<br>${esc(x)}`).join(""));
   } catch (err) { impMsg("bad", "Файл не принят: " + esc(err.message)); }

@@ -330,11 +330,11 @@ try {
 // «Локальные» — загруженные на странице, хранятся в этом браузере.
 const LS = "msk_systems_v1";
 let local = {}, builtin = {}, ov = {}, systems = {}, current = "", note = "", zoneSel = "";   // ov: подтверждения трактовки для встроенных систем (этот браузер)
-const NAME_RE = /^[\p{L}\p{N}_ .()\-]{1,80}$/u;
-const stemOf = fn => fn.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}_ .()\-]/gu, "_").trim().slice(0, 80) || "system";
+const NAME_RE = /^[\p{L}\p{N}\p{M}_ .()\-]{1,80}$/u;
+const stemOf = fn => fn.normalize("NFC").replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}\p{M}_ .()\-]/gu, "_").trim().slice(0, 80) || "system";
 let flt = "", loadRep = { via: "", apiErr: "", total: 0, ok: 0, cached: 0, bad: [] };
 const BCACHE = "msk_builtin_cache_v2";
-let geoids = {}, geoFiles = [];   // геоиды: ключ — имя файла в верхнем регистре
+let geoids = {}, geoFiles = [], geoRoot = new Set();   // геоиды: ключ — имя файла в верхнем регистре
 const geoidKey = p => (p.geoid || "").split(/[\\/]/).pop().toUpperCase();
 let defGeoidKey = "";   // если в файле системы геоид не указан и в папке systems ровно один геоид, берётся он
 const geoidOf = p => geoids[geoidKey(p)] || (!p.geoid && defGeoidKey ? geoids[defGeoidKey] || null : null);
@@ -343,40 +343,49 @@ const refresh = () => { systems = { ...local, ...builtin }; };
 function lsSave() { try { localStorage.setItem(LS, JSON.stringify({ systems: local, current, ov })); } catch (e) {} }
 const decodeBytes = buf => { try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch (e) { return new TextDecoder("windows-1251").decode(buf); } };
 async function loadBuiltinFiles() {
-  let items = [], via = "", apiErr = "";
+  let items = [], via = "", apiErr = "", rootN = 0, sysErr = "";
   const m = location.hostname.match(/^([^.]+)\.github\.io$/), repo = location.pathname.split("/")[1];
   if (m && repo) {
-    try {
-      const r = await fetch(`https://api.github.com/repos/${m[1]}/${repo}/contents/systems`, { cache: "no-store" });
-      if (r.ok) { items = (await r.json()).filter(x => x.type === "file" && /\.(ctp|dam|ggf)$/i.test(x.name)).map(x => ({ name: x.name, sha: x.sha || "" })); via = "api"; }
-      else apiErr = "GitHub API ответил HTTP " + r.status + (r.status === 403 ? " (лимит запросов, подождите час)" : "");
-    } catch (e) { apiErr = "GitHub API недоступен: " + e.message; }
+    const list = async sub => {
+      const r = await fetch(`https://api.github.com/repos/${m[1]}/${repo}/contents${sub}`, { cache: "no-store" });
+      if (!r.ok) throw new Error("GitHub API ответил HTTP " + r.status + (r.status === 403 ? " (лимит запросов, подождите час)" : r.status === 404 && sub ? " (такой папки нет в репозитории)" : ""));
+      return (await r.json()).filter(x => x.type === "file" && /\.(ctp|dam|ggf)$/i.test(x.name)).map(x => ({ name: x.name, sha: x.sha || "", root: sub === "" }));
+    };
+    try { items = await list("/systems"); via = "api"; } catch (e) { sysErr = e.message; }
+    try { const rt = await list(""); rootN = rt.length; if (rt.length) { items = items.concat(rt); via = "api"; } } catch (e) { if (!sysErr) sysErr = e.message; }
+    if (via !== "api") apiErr = sysErr || "GitHub API не вернул файлов";
   }
   if (!items.length) {
     try { const r = await fetch("systems/list.json?t=" + Date.now(), { cache: "no-store" }); if (r.ok) { items = (await r.json()).filter(x => /\.(ctp|dam|ggf)$/i.test(x)).map(x => ({ name: x, sha: "" })); via = "list"; } } catch (e) {}
   }
-  loadRep = { via, apiErr, total: 0, ok: 0, cached: 0, bad: [] };
-  geoFiles = items.filter(x => /\.ggf$/i.test(x.name)).map(x => x.name);
-  const sys = items.filter(x => !/\.ggf$/i.test(x.name)).sort((a, b) => ((/\.ctp$/i.test(a.name) ? 0 : 1) - (/\.ctp$/i.test(b.name) ? 0 : 1)) || a.name.localeCompare(b.name));
+  loadRep = { via, apiErr, total: 0, ok: 0, cached: 0, bad: [], rootN };
+  const sysGeo = new Set(items.filter(x => !x.root && /\.ggf$/i.test(x.name)).map(x => x.name));
+  geoRoot = new Set(items.filter(x => x.root && /\.ggf$/i.test(x.name) && !sysGeo.has(x.name)).map(x => x.name));   // из корня берём геоид только если его нет в systems
+  geoFiles = [...new Set(items.filter(x => /\.ggf$/i.test(x.name)).map(x => x.name))];
+  const sys = items.filter(x => !/\.ggf$/i.test(x.name)).sort((a, b) => ((a.root ? 1 : 0) - (b.root ? 1 : 0)) || ((/\.ctp$/i.test(a.name) ? 0 : 1) - (/\.ctp$/i.test(b.name) ? 0 : 1)) || a.name.localeCompare(b.name));   // systems раньше корня, .ctp раньше .dam
   loadRep.total = sys.length;
   if (!sys.length) return "";
   let cache = {}; try { cache = JSON.parse(localStorage.getItem(BCACHE) || "{}"); } catch (e) {}
-  const newCache = {}, claimed = new Set(), queue = [...sys];
+  const newCache = {}, claimed = new Map(), queue = [...sys];
   const one = async it => {
     const stem = stemOf(it.name);
-    if (claimed.has(stem)) { loadRep.bad.push({ name: it.name, why: `повтор имени «${stem}» (уже есть файл с таким названием)` }); return; }
-    claimed.add(stem);
+    if (claimed.has(stem)) {
+      if (it.sha && claimed.get(stem) === it.sha) loadRep.dupSame = (loadRep.dupSame || 0) + 1;     // тот же файл лежит и в корне, и в systems
+      else loadRep.bad.push({ name: it.name, why: `повтор имени «${stem}» (уже есть другой файл с таким названием)` });
+      return;
+    }
+    claimed.set(stem, it.sha || "");
     try {
-      let p = cache[it.name] && it.sha && cache[it.name].sha === it.sha ? cache[it.name].p : null;
+      const ck = (it.root ? "/" : "") + it.name; let p = cache[ck] && it.sha && cache[ck].sha === it.sha ? cache[ck].p : null;
       if (p) loadRep.cached++;
       else {
-        const r = await fetch("systems/" + encodeURIComponent(it.name) + "?t=" + (it.sha || Date.now()), { cache: it.sha ? "default" : "no-store" });
+        const r = await fetch((it.root ? "" : "systems/") + encodeURIComponent(it.name) + "?t=" + (it.sha || Date.now()), { cache: it.sha ? "default" : "no-store" });
         if (!r.ok) throw new Error("HTTP " + r.status);
         const txt = decodeBytes(await r.arrayBuffer());
         p = /\.ctp$/i.test(it.name) ? parseCTP(txt) : parseDAM(txt, it.name);
       }
       builtin[stem] = validateCtp(p); loadRep.ok++;
-      if (it.sha) newCache[it.name] = { sha: it.sha, p: JSON.parse(JSON.stringify(p)) };
+      if (it.sha) newCache[ck] = { sha: it.sha, p: JSON.parse(JSON.stringify(p)) };
     } catch (e) { loadRep.bad.push({ name: it.name, why: e.message }); }
   };
   await Promise.all(Array.from({ length: 8 }, async () => { while (queue.length) await one(queue.shift()); }));
@@ -390,7 +399,7 @@ async function loadGeoids() {
   for (const fn of geoFiles) {
     const key = fn.toUpperCase(); if (!need.has(key) || geoids[key]) continue;
     try {
-      const r = await fetch("systems/" + encodeURIComponent(fn) + "?t=" + Date.now(), { cache: "no-store" });
+      const r = await fetch((geoRoot.has(fn) ? "" : "systems/") + encodeURIComponent(fn) + "?t=" + Date.now(), { cache: "no-store" });
       if (!r.ok) throw new Error("HTTP " + r.status);
       geoids[key] = parseGGF(await r.arrayBuffer()); ok++;
     } catch (e) { bad.push(`${fn} (${e.message})`); }
@@ -466,10 +475,16 @@ function renderLists() {
 }
 function renderLoadRep() {
   const r = loadRep; let h = "";
-  if (r.via === "api") h = `Список файлов получен из GitHub (${r.total} систем${geoFiles.length ? ", геоидов: " + geoFiles.length : ""}). Загружено: ${r.ok}${r.cached ? ", из кэша: " + r.cached : ""}.`;
+  if (r.via === "api") h = `Список файлов получен из GitHub (${r.total} систем${geoFiles.length ? ", геоидов: " + geoFiles.length : ""}). Загружено: ${r.ok}${r.cached ? ", из кэша: " + r.cached : ""}.` + (r.rootN ? ` <b>В корне репозитория найдено файлов: ${r.rootN}</b>: они используются, но порядок такой: системные файлы должны лежать в папке systems.` : "") + (r.dupSame ? ` Одинаковых копий в корне и в systems: ${r.dupSame} (учтены один раз).` : "");
   else if (r.via === "list") h = `${r.apiErr ? esc(r.apiErr) + ". " : ""}Список взят из systems/list.json (${r.total} систем): новые файлы, которых нет в этом списке, не видны.`;
   else h = `${r.apiErr ? esc(r.apiErr) + ". " : ""}Список файлов из папки systems не получен (нет и systems/list.json).`;
-  if (r.bad.length) h += `<details><summary>Не принято файлов: ${r.bad.length}</summary><ul>${r.bad.map(b => `<li>${esc(b.name)}: ${esc(b.why)}</li>`).join("")}</ul></details>`;
+  if (r.bad.length) {
+    const groups = {};
+    r.bad.forEach(b => { const k = b.why.replace(/\(.*?\)/g, "").replace(/«.*?»/g, "«…»").replace(/\d+/g, "N").replace(/\s+/g, " ").trim(); (groups[k] = groups[k] || []).push(b.name); });
+    h += `<details open><summary><b>Не принято файлов: ${r.bad.length}</b></summary>` + Object.entries(groups).sort((a, b) => b[1].length - a[1].length)
+      .map(([k, v]) => `<div style="margin-top:6px"><b>${v.length} ×</b> ${esc(k)}<ul style="margin:2px 0 0 0">${v.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>`).join("")
+      + `<div class="row"><button class="sec" id="cprep">Копировать отчёт</button></div></details>`;
+  }
   $("loadrep").innerHTML = `<div class="mut">${h}</div>`;
 }
 function renderSel() {
@@ -613,6 +628,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
 });
 $("sel").onchange = e => { setCurrent(e.target.value); renderSel(); };
 $("flt").oninput = e => { flt = e.target.value; renderLists(); };
+$("loadrep").onclick = e => { if (e.target.id === "cprep") copy([`Загружено систем: ${loadRep.ok} из ${loadRep.total}; не принято: ${loadRep.bad.length}`, ...loadRep.bad.map(b => `${b.name}: ${b.why}`)].join("\n"), e.target); };
 $("go").onclick = convert;
 try { const o = localStorage.getItem("msk_ord"); if (o) $("ord").value = o; } catch (e) {}
 $("ord").onchange = e => { try { localStorage.setItem("msk_ord", e.target.value); } catch (er) {} if ($("out").value) convert(); };

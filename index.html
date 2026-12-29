@@ -705,7 +705,13 @@ function ctpParamsText(name, p) {
 function renderCtpParams(p) {
   if (isFour(p)) {
     $("parbox").innerHTML = `<b>${esc(current)}</b><table>${ctpRows(p).map(r => `<tr><td>${r[0]}</td><td class="n">${r[1]}</td></tr>`).join("")}</table>
-  <div class="mut" style="margin-top:8px">Цепочка: WGS84 (широта, долгота) → проекция Гаусса–Крюгера на эллипсоиде ${ellLabel(p)} → 4 параметра (сдвиг, поворот, масштаб) → местные X (север), Y (восток). Высота: ${p.hfit ? "H = h(WGS84) − Δh, Δh — плоскость подгонки высот" : geoidOf(p) ? "нормальная H = h(WGS84) − N по геоиду " + esc(gnameOf(p)) : "эллипсоидальная WGS84"}. 7 параметров в этой системе не используются, поэтому выбор их трактовки не нужен.`;
+  <div class="mut" style="margin-top:8px">Цепочка: WGS84 (широта, долгота) → проекция Гаусса–Крюгера на эллипсоиде ${ellLabel(p)} → 4 параметра (сдвиг, поворот, масштаб) → местные X (север), Y (восток). Высота: ${p.hfit ? "H = h(WGS84) − Δh, Δh — плоскость подгонки высот" : geoidOf(p) ? "нормальная H = h(WGS84) − N по геоиду " + esc(gnameOf(p)) : "эллипсоидальная WGS84"}. 7 параметров в этой системе не используются, поэтому выбор их трактовки не нужен.</div>
+  <h2>Контрольные точки</h2>
+  <div class="mut">Чтобы проверить систему, вставьте точки с известными координатами в этой системе: <b>метка lon lat H X(север) Y(восток) [H в системе]</b>. Достаточно одной точки. Если добавить седьмое число (высоту в системе), заодно проверится высота.</div>
+  <textarea id="ctrl" placeholder="K1 27.2167 53.4667 200.0 5915835.338 2201179.105"></textarea>
+  <div class="row"><button id="chk4">Проверить</button></div>
+  <div id="chkres"></div>`;
+    $("chk4").onclick = () => ctpCheckFour(p);
     return;
   }
   $("parbox").innerHTML = `<b>${esc(current)}</b><table>${ctpRows(p).map(r => `<tr><td>${r[0]}</td><td class="n">${r[1]}</td></tr>`).join("")}</table>
@@ -718,6 +724,35 @@ function renderCtpParams(p) {
   <textarea id="ctrl" placeholder="K1 27.2167 53.4667 200.0 5915835.338 2201179.105"></textarea>
   <div class="row"><button id="chk">Проверить и выбрать вариант</button></div>
   <div id="chkres"></div>`;
+}
+function ctpCheckFour(p) {
+  const text = $("ctrl").value, rows = parseCtrl(text), box = $("chkres");
+  if (!rows.length) { box.innerHTML = `<div class="bad">Не нашёл точек. Формат: метка lon lat H X Y (X — север, Y — восток).</div>`; return; }
+  const geo = geoidOf(p), res = [];
+  try {
+    for (const r of rows) {
+      const o = sysForward(p, r.lon, r.lat, r.h); let H = o[2];
+      if (p.hfit) H = sysHeight(p, r.lon, r.lat, r.h, o);
+      else if (geo) { const N = geoidN(geo, r.lon, r.lat); if (isFinite(N)) H = r.h - N; }
+      const dX = o[0] - r.X, dY = o[1] - r.Y, dH = r.H !== null ? H - r.H : null;
+      res.push({ label: r.label, dX, dY, dH, d: Math.hypot(dX, dY), sw: Math.hypot(o[0] - r.Y, o[1] - r.X) });
+    }
+  } catch (e) { box.innerHTML = `<div class="bad">Ошибка пересчёта: ${esc(e.message || e)}</div>`; return; }
+  const n = res.length, hs = res.filter(r => r.dH !== null).map(r => r.dH);
+  const rms = Math.sqrt(res.reduce((a, r) => a + r.d * r.d, 0) / n), mx = Math.max(...res.map(r => r.d));
+  const sw = Math.sqrt(res.reduce((a, r) => a + r.sw * r.sw, 0) / n);
+  const hrms = hs.length ? Math.sqrt(hs.reduce((a, d) => a + d * d, 0) / hs.length) : null, hmx = hs.length ? Math.max(...hs.map(Math.abs)) : null;
+  const ok = mx < 0.05 && (hmx === null || hmx < 0.05);
+  const val = d => d === null ? "—" : isFinite(d) ? fmt(d, 3) : "ошибка";
+  const stat = d => isFinite(d) ? fmt(d, 3) : "ошибка";
+  const lines = text.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith("#")).length;
+  const good = ok && lines <= n;
+  const tab = "<table><tr><td>Метка</td><td class=\"n\">ΔX, м</td><td class=\"n\">ΔY, м</td><td class=\"n\">ΔH, м</td></tr>" + res.map(r => "<tr><td>" + esc(r.label) + "</td><td class=\"n\">" + val(r.dX) + "</td><td class=\"n\">" + val(r.dY) + "</td><td class=\"n\">" + val(r.dH) + "</td></tr>").join("") + "</table>";
+  box.innerHTML = tab + "<div class=\"mut\">Δ = рассчитанное − введённое. План: СКО " + stat(rms) + " м, max " + stat(mx) + " м." +
+    (hs.length ? " Высота (" + hs.length + " из " + n + "): СКО " + stat(hrms) + " м, max " + stat(hmx) + " м." : " Высота не проверялась: H в системе не задана.") + "</div>" +
+    (lines > n ? "<div class=\"warn\">Пропущено строк, которые не удалось разобрать: " + (lines - n) + ".</div>" : "") +
+    (good ? "<div class=\"ok\">✓ Контрольные точки сошлись (меньше 0,05 м).</div>" : "<div class=\"warn\">⚠ Есть расхождения 0,05 м или больше, либо не все точки проверены. Проверьте систему и координаты точек.</div>") +
+    (sw < 1.0 && rms > 5 ? "<div class=\"warn\">Похоже, X и Y в ваших точках перепутаны местами: введите X (север), затем Y (восток).</div>" : "");
 }
 function ctpSetConv(p, v, confirmed) {
   const val = { conv: v.conv, dir: v.dir, conv_confirmed: confirmed };

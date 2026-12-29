@@ -741,10 +741,55 @@ function ctpCheck(p) {
   else if (r.swapped) box.innerHTML = tab + hnote + `<div class="warn">Похоже, X и Y в ваших точках перепутаны местами: введите X (север), затем Y (восток).</div>`;
   else box.innerHTML = tab + `<div class="bad">Ни один вариант не сходится (нужно меньше 1 м). Проверьте точки; если они верны, значит, дело не в знаках и направлении (тип проекции, смещения, высота начала), пришлите данные.</div>`;
 }
+// ===== LiDAR360 → Height fitting → Polynomial Quadric Surface =====
+// Приложение: H_местная = h + c0 + a·(E − E0) + b·(N − N0), E, N — абсолютные координаты UTM.
+// LiDAR360: Hr = Hg − ζ, ζ = a0 + a1·x + a2·y + a3·xy + a4·x² + a5·y²  ⇒  ζ = −поправка.
+const l360sig = (v, n = 15) => Number(v).toPrecision(n).replace(/e\+?(-?)(\d+)/, "e$1$2");
+function l360Quadric(q) {
+  const a0 = -q.c0 + q.a * q.E0 + q.b * q.N0;
+  return { a0, a1: -q.b, a2: -q.a, a3: 0, a4: 0, a5: 0 };
+}
+function l360Zeta(c, E, N) {
+  const x = N, y = E;
+  return c.a0 + c.a1 * x + c.a2 * y + c.a3 * x * y + c.a4 * x * x + c.a5 * y * y;
+}
+// Самопроверка: поправка −ζ по коэффициентам LiDAR360 против исходной формулы в центре и в контрольных точках.
+function l360Check(q) {
+  const c = l360Quadric(q), h = Math.max((+ctpCenter.size || 600) / 2, 50);
+  const pts = [["центр (E0, N0)", q.E0, q.N0], ["E0 + " + h + " м", q.E0 + h, q.N0], ["N0 + " + h + " м", q.E0, q.N0 + h],
+               ["E0 − " + h + ", N0 − " + h + " м", q.E0 - h, q.N0 - h], ["контрольная точка", q.test.E, q.test.N]];
+  let maxErr = 0;
+  const rows = pts.map(([name, E, N]) => {
+    const src = q.c0 + q.a * (E - q.E0) + q.b * (N - q.N0), got = -l360Zeta(c, E, N), err = got - src;
+    maxErr = Math.max(maxErr, Math.abs(err));
+    return { name, E, N, src, got, err };
+  });
+  return { c, rows, maxErr, ok: maxErr < 1e-6 };
+}
+function l360Text(q) {
+  const c = l360Quadric(q), k = l360Check(q);
+  return ["LiDAR360 → Height fitting → Polynomial Quadric Surface (Hr = Hg − ζ)",
+    "x = North, y = East",
+    ...["a0", "a1", "a2", "a3", "a4", "a5"].map(n => `${n} = ${l360sig(c[n])}`),
+    `Самопроверка: ${k.ok ? "OK" : "РАСХОЖДЕНИЕ"}, макс. |Δ| = ${k.maxErr.toExponential(2)} м`].join("\n");
+}
+function l360Block(q) {
+  const k = l360Check(q), c = k.c, f = (v, d) => v.toFixed(d);
+  const coef = ["a0", "a1", "a2", "a3", "a4", "a5"].map(n => `<tr><td>${n}</td><td class="n" data-copy="${l360sig(c[n])}" title="Нажмите, чтобы скопировать">${l360sig(c[n])}</td></tr>`).join("");
+  const chk = k.rows.map(r => `<tr><td>${r.name}</td><td class="n">${f(r.E, 3)}; ${f(r.N, 3)}</td><td class="n">${f(r.src, 4)}</td><td class="n">${f(r.got, 4)}</td><td class="n">${(r.err * 1000).toExponential(1)}</td></tr>`).join("");
+  return `<h2>LiDAR360 → Height fitting → Polynomial Quadric Surface</h2>
+   <div class="mut">Hr = Hg − ζ; ζ = a0 + a1·x + a2·y + a3·xy + a4·x² + a5·y². Так как ζ вычитается, ζ = −поправка. Нажмите на число, чтобы скопировать его целиком.</div>
+   <div class="mut">x = North, y = East</div>
+   <table>${coef}</table>
+   <div class="row"><button class="sec" id="l360copy">Скопировать всё (a0…a5)</button></div>
+   <div class="mut"><b>Самопроверка:</b> поправка −ζ по коэффициентам выше сравнивается с исходной формулой h + c0 + a·(E − E0) + b·(N − N0).</div>
+   <table><tr><td>точка</td><td class="n">E; N (UTM)</td><td class="n">исходная, м</td><td class="n">−ζ, м</td><td class="n">Δ, мм</td></tr>${chk}</table>
+   <div class="${k.ok ? "ok" : "bad"}">${k.ok ? "✓ Совпадает" : "✗ Расхождение"}: макс. |Δ| = ${(k.maxErr * 1000).toExponential(2)} мм. В центре (E0, N0) поправка = ${f(q.c0, 4)} м.</div>`;
+}
 function ctpLidQ(p) {
   const c = ctpCenter; if (c.lon === "" || c.lat === "" || !isFinite(+c.lon) || !isFinite(+c.lat)) return null;
   const geo = geoidOf(p);
-  return lidar360Params(p, zoneSel ? +zoneSel : undefined, { lon0: +c.lon, lat0: +c.lat, size: +c.size || 600, dhFn: geo ? (lo, la) => -geoidN(geo, lo, la) : null });
+  return lidar360Params(p, zoneSel ? +zoneSel : undefined, { lon0: +c.lon, lat0: +c.lat, size: +c.size || 600, dhFn: geo ? (lo, la) => -geoidN(geo, lo, la) : (p.hfit ? (lo, la) => { const o = sysForward(p, lo, la, 200); return sysHeight(p, lo, la, 200, o) - 200; } : null) });
 }
 function ctpLidText(name, p, only4) {
   const q = ctpLidQ(p); if (!q) return "Для системы из файла укажите центр объекта и выберите конвенцию поворотов.";
@@ -770,7 +815,7 @@ function renderCtpLid(p) {
    <div class="mut">Вращение вокруг E = 0, N = 0. Вводите все знаки: ошибка 0,0001″ в повороте даёт около 3 мм.</div>
    <h2>Контрольная точка</h2><div class="mut">UTM ${q.zone}N: E = ${f(q.test.E, 4)}, N = ${f(q.test.N, 4)}<br>должно получиться x (восток) = ${f(q.test.x, 4)}, y (север) = ${f(q.test.y, 4)}<br>(WGS84: lon ${q.test.lon}, lat ${q.test.lat}). Если не сошлось, смените знак Rotation.${q.dH !== null ? `<br>Высота: H = h + ${f(q.test.H_off, 4)}` : ""}</div>
    <div class="mut"><b>Порядок осей:</b> в облаке LiDAR360 X — восток, Y — север, поэтому в результате x = Y СК-63 (восток), y = X СК-63 (север). Плановая трансформация (поворот, масштаб, сдвиг) не умеет менять оси местами: «X на север» таким способом получить нельзя.</div>
-   <h2>Height fitting</h2>${q.dH !== null ? rows([["константа dH (m)", f(q.dH, 4)], ["плоскость: c0", f(q.c0, 4)], ["a (по E)", q.a.toExponential(4)], ["b (по N)", q.b.toExponential(4)], ["E0", f(q.E0, 3)], ["N0", f(q.N0, 3)]]) + `<div class="mut">H_местная = h(WGS84) + dH (или плоскость: h + c0 + a·(E − E0) + b·(N − N0)); поправка = −N по геоиду ${esc(gnameOf(p))}. Расхождение с геоидом: константа ${f(q.rms_h_const_mm, 1)} мм, плоскость ${f(q.rms_h_plane_mm, 2)} мм.</div>` : `<div class="mut">Геоид ${esc(gnameOf(p))} не подключён: положите файл в папку systems или загрузите на вкладке «Системы». Тогда здесь появятся параметры Height fitting.</div>`}`;
+   <h2>Height fitting</h2>${q.dH !== null ? rows([["константа dH (m)", f(q.dH, 4)], ["плоскость: c0", f(q.c0, 4)], ["a (по E)", q.a.toExponential(4)], ["b (по N)", q.b.toExponential(4)], ["E0", f(q.E0, 3)], ["N0", f(q.N0, 3)]]) + `<div class="mut">H_местная = h(WGS84) + dH (или плоскость: h + c0 + a·(E − E0) + b·(N − N0)); поправка = −N по геоиду ${esc(gnameOf(p))}. Расхождение с геоидом: константа ${f(q.rms_h_const_mm, 1)} мм, плоскость ${f(q.rms_h_plane_mm, 2)} мм.</div>` : `<div class="mut">${p.hfit ? "Подгонка высот из файла не рассчитана." : "Геоид " + esc(gnameOf(p)) + " не подключён: положите файл в папку systems или загрузите на вкладке «Системы». Тогда здесь появятся параметры Height fitting."}</div>`}${q.dH !== null ? l360Block(q) : ""}`;
   $("lidbox").innerHTML = html;
 }
 function renderSysList() {
@@ -827,6 +872,7 @@ $("lidbox").onchange = e => { if (e.target.id === "zone") { zoneSel = e.target.v
 $("parbox").onclick = e => { const b = e.target.closest("button"); const p = systems[current]; if (!b || !p) return; if (b.id === "chk") ctpCheck(p); };
 $("lidbox").onclick = e => {
   if (e.target.id === "cl-go") { ctpCenter = { lon: $("cl-lon").value.trim().replace(",", "."), lat: $("cl-lat").value.trim().replace(",", "."), size: $("cl-size").value.trim() || 600 }; renderLid(); return; }
+  if (e.target.id === "l360copy") { const p = systems[current], q = p && ctpLidQ(p); if (q && q.dH !== null) copy(l360Text(q), e.target); return; }
   const c = e.target.closest("td.n"); if (c && c.dataset.copy) copy(c.dataset.copy, null).then(() => { const o = c.textContent; c.textContent = "✓ скопировано"; setTimeout(() => c.textContent = o, 900); });
 };
 $("inf").onchange = async e => { const f = e.target.files[0]; if (f) $("in").value = await readFile(f); e.target.value = ""; };

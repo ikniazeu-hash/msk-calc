@@ -781,11 +781,30 @@ function l360Block(q) {
    <div class="mut">Hr = Hg − ζ; ζ = a0 + a1·x + a2·y + a3·xy + a4·x² + a5·y². Так как ζ вычитается, ζ = −поправка. Нажмите на число, чтобы скопировать его целиком.</div>
    <div class="mut">x = North, y = East</div>
    <table>${coef}</table>
-   <div class="row"><button class="sec" id="l360copy">Скопировать всё (a0…a5)</button></div>
+   <div class="row"><button class="sec" id="l360copy">Скопировать всё (a0…a5)</button><button class="sec" id="l360pts">Скачать точки для LiDAR360 (.txt)</button></div>
+   <div class="mut">25 точек по рабочей области, UTM ${q.zone}N: X = Easting, Y = Northing, геодезическая высота, нормальная высота.<br>В LiDAR360: Height fitting → Import → выбрать файл → Calculate → OK.</div>
    <div class="mut"><b>Самопроверка:</b> поправка −ζ по коэффициентам выше сравнивается с исходной формулой h + c0 + a·(E − E0) + b·(N − N0).</div>
    <table><tr><td>точка</td><td class="n">E; N (UTM)</td><td class="n">исходная, м</td><td class="n">−ζ, м</td><td class="n">Δ, мм</td></tr>${chk}</table>
    <div class="${k.ok ? "ok" : "bad"}">${k.ok ? "✓ Совпадает" : "✗ Расхождение"}: макс. |Δ| = ${(k.maxErr * 1000).toExponential(2)} мм. В центре (E0, N0) поправка = ${f(q.c0, 4)} м.</div>`;
 }
+// Контрольные точки для LiDAR360: X = Easting, Y = Northing (UTM), геодезическая высота, нормальная высота
+function l360PointsFile(q, p, size) {
+  const half = +size > 0 && isFinite(+size) ? Math.max(+size / 2, 50) : 10000;
+  const geo = p ? geoidOf(p) : null, h = 200, lines = [];
+  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+    const E = +(q.E0 + i * half / 2).toFixed(3), N = +(q.N0 + j * half / 2).toFixed(3);
+    let dh = q.c0 + q.a * (E - q.E0) + q.b * (N - q.N0);
+    if (geo || (p && p.hfit)) {
+      const [lon, lat] = tmInverseGen(E, N, A_WGS, F_WGS, 0.9996, rad(6 * q.zone - 183), 500000, 0, 0);
+      if (geo) dh = -geoidN(geo, lon, lat);
+      else { const o = sysForward(p, lon, lat, h); dh = sysHeight(p, lon, lat, h, o) - h; }
+    }
+    if (![E, N, dh].every(Number.isFinite)) throw new Error("Не удалось вычислить высоту для точки E = " + E.toFixed(3) + ", N = " + N.toFixed(3) + " (возможно, точка вне сетки геоида). Уменьшите размер участка или измените центр.");
+    lines.push([E.toFixed(3), N.toFixed(3), h.toFixed(4), (h + dh).toFixed(4)].join(" "));
+  }
+  return lines.join("\r\n") + "\r\n";
+}
+function l360PointsName(name) { return String(name).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_") + "_LiDAR360_heightfit.txt"; }
 function ctpLidQ(p) {
   const c = ctpCenter; if (c.lon === "" || c.lat === "" || !isFinite(+c.lon) || !isFinite(+c.lat)) return null;
   const geo = geoidOf(p);
@@ -873,6 +892,7 @@ $("parbox").onclick = e => { const b = e.target.closest("button"); const p = sys
 $("lidbox").onclick = e => {
   if (e.target.id === "cl-go") { ctpCenter = { lon: $("cl-lon").value.trim().replace(",", "."), lat: $("cl-lat").value.trim().replace(",", "."), size: $("cl-size").value.trim() || 600 }; renderLid(); return; }
   if (e.target.id === "l360copy") { const p = systems[current], q = p && ctpLidQ(p); if (q && q.dH !== null) copy(l360Text(q), e.target); return; }
+  if (e.target.id === "l360pts") { const p = systems[current], q = p && ctpLidQ(p); if (q && q.dH !== null) { try { download(l360PointsName(current), l360PointsFile(q, p, ctpCenter.size)); } catch (er) { alert(er.message); } } return; }
   const c = e.target.closest("td.n"); if (c && c.dataset.copy) copy(c.dataset.copy, null).then(() => { const o = c.textContent; c.textContent = "✓ скопировано"; setTimeout(() => c.textContent = o, 900); });
 };
 $("inf").onchange = async e => { const f = e.target.files[0]; if (f) $("in").value = await readFile(f); e.target.value = ""; };

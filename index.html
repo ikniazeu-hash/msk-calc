@@ -50,7 +50,9 @@ h2{font-size:15px;margin:12px 0 4px}
 </nav>
 
 <section id="conv" class="on">
-  <div class="mut">Точки WGS84: <b>метка&nbsp;lon&nbsp;lat&nbsp;H</b> (градусы, H эллипсоидальная). Разделитель: пробел, таб, «;» или запятая.</div>
+  <div class="row"><span>Входной формат:</span><select id="infmt" style="width:auto;max-width:100%"><option value="wgs84">WGS84: метка lon lat H</option><option value="utm">UTM WGS 84 zone 35N: метка E N h</option></select>
+  <span id="inutmbox" style="display:none;align-items:center;gap:6px"><label for="inzone">Зона UTM (N)</label><input type="number" id="inzone" min="1" max="60" step="1" value="35" style="width:70px;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:7px;font:inherit"></span></div>
+  <div id="inhint" class="mut">Точки WGS84: <b>метка&nbsp;lon&nbsp;lat&nbsp;H</b> (градусы, H эллипсоидальная). Разделитель: пробел, таб, «;» или запятая.</div>
   <textarea id="in" placeholder="P1 29.5133 51.7971 210.0&#10;P2 29.5150 51.8000 209.9"></textarea>
   <div class="row"><label class="btn sec">Загрузить файл<input type="file" id="inf" accept=".txt,.csv,.xyz,.pts,text/*"></label>
   <button id="go">Пересчитать</button></div>
@@ -698,14 +700,17 @@ function ctpRows(p) {
     ["Геоид", p.geoid ? esc(p.geoid) + (geoidOf(p) ? " — подключён (нормальные высоты H = h − N)" : " — не найден: положите файл в папку systems или загрузите на вкладке «Системы»") : (geoidOf(p) ? "в файле не указан; используется " + esc(gnameOf(p)) + " (единственный в папке systems)" : "не задан в файле")]];
 }
 function ctpParamsText(name, p) {
+  if (isFour(p)) return ["Система «" + name + "» (из файла " + p.src.toUpperCase() + ")",
+    "Эллипсоид: " + ellLabel(p) + "; осевой меридиан " + fmt(deg(p.cm), 8) + "°",
+    "7 параметров в этой системе не используются. Плоские параметры — на вкладке LiDAR360."].join("\n");
   return [`Система «${name}» (из файла ${p.src.toUpperCase()})`, ...ctpRows(p).map(r => `${r[0]}: ${r[1].replace(/<[^>]+>/g, "")}`),
     `Трактовка параметров: ${ctpVar(p)}${p.conv_confirmed ? " (подтверждено)" : " (не подтверждено контрольной точкой)"}`,
     "Цепочка: WGS84 → XYZ → Бурса–Вольф (7 параметров, инвертируются, если направление обратное) → эллипсоид Красовского → Гаусс–Крюгер; X на север, Y на восток; H — эллипсоидальная Красовского."].join("\n");
 }
 function renderCtpParams(p) {
   if (isFour(p)) {
-    $("parbox").innerHTML = `<b>${esc(current)}</b><table>${ctpRows(p).map(r => `<tr><td>${r[0]}</td><td class="n">${r[1]}</td></tr>`).join("")}</table>
-  <div class="mut" style="margin-top:8px">Цепочка: WGS84 (широта, долгота) → проекция Гаусса–Крюгера на эллипсоиде ${ellLabel(p)} → 4 параметра (сдвиг, поворот, масштаб) → местные X (север), Y (восток). Высота: ${p.hfit ? "H = h(WGS84) − Δh, Δh — плоскость подгонки высот" : geoidOf(p) ? "нормальная H = h(WGS84) − N по геоиду " + esc(gnameOf(p)) : "эллипсоидальная WGS84"}. 7 параметров в этой системе не используются, поэтому выбор их трактовки не нужен.</div>
+    $("parbox").innerHTML = `<b>${esc(current)}</b>
+  <div class="mut" style="margin-top:8px">Система из файла ${esc(p.src.toUpperCase())}. Эллипсоид: ${esc(ellLabel(p))}; осевой меридиан ${fmt(deg(p.cm), 8)}°. Параметры 7-параметрического преобразования в этой системе не используются. Плоские параметры — на вкладке LiDAR360.</div>
   <h2>Контрольные точки</h2>
   <div class="mut">Чтобы проверить систему, вставьте точки с известными координатами в этой системе: <b>метка lon lat H X(север) Y(восток) [H в системе]</b>. Достаточно одной точки. Если добавить седьмое число (высоту в системе), заодно проверится высота.</div>
   <textarea id="ctrl" placeholder="K1 27.2167 53.4667 200.0 5915835.338 2201179.105"></textarea>
@@ -884,21 +889,44 @@ function renderSysList() {
 function convert() {
   const p = systems[current], warn = $("warn"); warn.innerHTML = ""; $("out").value = "";
   if (!p) { warn.innerHTML = `<div class="bad">Сначала выберите или добавьте систему.</div>`; return; }
-  const rows = parsePoints($("in").value);
-  if (!rows.length) { warn.innerHTML = `<div class="bad">Не нашёл точек. Формат: метка lon lat H</div>`; return; }
-  if (Math.min(...rows.map(r => r.v[0])) > 45) { warn.innerHTML = `<div class="bad">Похоже, колонки перепутаны: ожидаю lon lat H (долгота первой).</div>`; return; }
+  let rows = parsePoints($("in").value);
+  const utm = !!($("infmt") && $("infmt").value === "utm");
+  if (!rows.length) { warn.innerHTML = `<div class="bad">Не нашёл точек. Формат: ${utm ? "метка E N h" : "метка lon lat H"}</div>`; return; }
+  if (utm) {
+    const zs = String($("inzone").value).trim(), zone = Number(zs);
+    if (!/^\d+$/.test(zs) || zone < 1 || zone > 60) { warn.innerHTML = `<div class="bad">Зона UTM должна быть целым числом от 1 до 60 (по умолчанию 35, северное полушарие).</div>`; return; }
+    for (const r of rows) {
+      const [E, N] = r.v;
+      if (!(E >= 100000 && E <= 900000 && N >= 0 && N <= 10000000)) {
+        const degLike = Math.abs(E) <= 180 && Math.abs(N) <= 90;
+        const swapped = N >= 100000 && N <= 900000 && E >= 0 && E <= 10000000;
+        const why = degLike ? "Похоже, введены градусы: выберите входной формат «WGS84: метка lon lat H»." :
+          swapped ? "Похоже, перепутаны E и N: введите сначала E (восток), затем N (север)." :
+          "Координаты не похожи на UTM: ожидается E от 100000 до 900000 м, N от 0 до 10000000 м.";
+        warn.innerHTML = `<div class="bad">Точка ${esc(r.label)}: E = ${E}, N = ${N}. ${why}</div>`;
+        return;
+      }
+    }
+    rows = rows.map(r => {
+      const [E, N, h] = r.v;
+      const [lon, lat] = tmInverseGen(E, N, A_WGS, F_WGS, 0.9996, rad(6 * zone - 183), 500000, 0, 0);
+      return { label: r.label, v: [lon, lat, h] };
+    });
+    const bad = rows.find(r => !r.v.every(Number.isFinite));
+    if (bad) { warn.innerHTML = `<div class="bad">Точка ${esc(bad.label)}: не удалось перевести координаты UTM в WGS84.</div>`; return; }
+  } else if (Math.min(...rows.map(r => r.v[0])) > 45) { warn.innerHTML = `<div class="bad">Похоже, колонки перепутаны: ожидаю lon lat H (долгота первой).</div>`; return; }
   let extra = "";
   const off = rows.filter(r => Math.abs(r.v[0] - deg(p.cm)) > 3.5).length;
   if (off) extra += `<div class="warn">⚠ ${off} точек дальше 3,5° от осевого меридиана системы (${fmt(deg(p.cm), 4)}°): вне зоны проекции.</div>`;
   if (!p.conv_confirmed && !isFour(p)) extra += `<div class="mut">Трактовка 7 параметров по умолчанию (${esc(ctpVar(p))}, как у tSurvey; проверена на СК_Брест, 15 точек, СКО 0,5 мм). Для этой системы контрольной точкой не подтверждена: вкладка «7 параметров» → «Контрольные точки».</div>`;
   const geo = geoidOf(p); let noGrid = 0; const yx = $("ord").value === "yx";
   const htxt = p.hfit ? "H = h(WGS84) − Δh, подгонка высот (плоскость) из файла системы." : (geo ? `H — нормальная высота: h(WGS84) − N, геоид ${esc(gnameOf(p))}${p.geoid ? "" : " (в файле системы геоид не указан, взят единственный из папки systems)"}.` : `геоид ${esc(p.geoid || "не задан")} не подключён, H — эллипсоидальная высота ${isFour(p) ? "WGS84" : "Красовского"} (как высота не годится).`);
-  extra += `<div class="mut">${yx ? "Колонки: Y (восток), X (север), H" : "Колонки: X (север), Y (восток), H"}; ` + htxt + `</div>`;
+  extra += `<div class="mut">${yx ? "Колонки: Y (восток), X (север), H" : "Колонки: X (север), Y (восток), H"}${utm ? ", lon WGS84, lat WGS84" : ""}; ` + htxt + `</div>`;
   $("out").value = rows.map(r => {
     const o = ctpToLocal(p, ...r.v); let H = o[2];
     if (p.hfit) H = sysHeight(p, r.v[0], r.v[1], r.v[2], o);
     else if (geo) { const N = geoidN(geo, r.v[0], r.v[1]); if (isFinite(N)) H = r.v[2] - N; else noGrid++; }
-    return `${r.label}\t${yx ? fmt(o[1], 3) : fmt(o[0], 3)}\t${yx ? fmt(o[0], 3) : fmt(o[1], 3)}\t${fmt(H, 3)}`; }).join("\n") + "\n";
+    return `${r.label}\t${yx ? fmt(o[1], 3) : fmt(o[0], 3)}\t${yx ? fmt(o[0], 3) : fmt(o[1], 3)}\t${fmt(H, 3)}${utm ? "\t" + fmt(r.v[0], 8) + "\t" + fmt(r.v[1], 8) : ""}`; }).join("\n") + "\n";
   if (noGrid) extra += `<div class="warn">⚠ ${noGrid} точек вне сетки геоида: для них H — эллипсоидальная Красовского.</div>`;
   warn.innerHTML = `<div class="ok">Пересчитано точек: ${rows.length}</div>` + extra;
 }
@@ -912,6 +940,35 @@ $("sel").onchange = e => { setCurrent(e.target.value); renderSel(); };
 $("flt").oninput = e => { flt = e.target.value; renderLists(); };
 $("loadrep").onclick = e => { if (e.target.id === "cprep") copy([`Загружено систем: ${loadRep.ok} из ${loadRep.total}; не принято: ${loadRep.bad.length}`, ...loadRep.bad.map(b => `${b.name}: ${b.why}`), ...(loadRep.dups || []).map(d => `${d.name}: дубль «${d.of}» (скрыт)`)].join("\n"), e.target); };
 $("go").onclick = convert;
+try {
+  if (localStorage.getItem("msk_infmt") === "utm") $("infmt").value = "utm";
+  const z = localStorage.getItem("msk_inzone");
+  if (/^\d+$/.test(z || "") && +z >= 1 && +z <= 60) $("inzone").value = String(+z);
+} catch (e) {}
+function saveInFmt() {
+  const utm = $("infmt").value === "utm", z = String($("inzone").value).trim();
+  const valid = /^\d+$/.test(z) && +z >= 1 && +z <= 60;
+  try {
+    localStorage.setItem("msk_infmt", $("infmt").value);
+    if (valid) localStorage.setItem("msk_inzone", String(+z));
+  } catch (e) {}
+  showInFmt();
+  $("out").value = ""; $("warn").innerHTML = "";
+}
+function showInFmt() {
+  const utm = $("infmt").value === "utm", z = String($("inzone").value).trim();
+  const labelZone = /^\d+$/.test(z) && +z >= 1 && +z <= 60 ? String(+z) : "…";
+  $("inutmbox").style.display = utm ? "inline-flex" : "none";
+  const opt = typeof $("infmt").querySelector === "function" ? $("infmt").querySelector('option[value="utm"]') : null;
+  if (opt) opt.textContent = "UTM WGS 84 zone " + labelZone + "N: метка E N h";
+  const sep = " Разделитель: пробел, таб, «;» или запятая.";
+  $("inhint").innerHTML = (utm ? "Точки UTM WGS 84 zone " + labelZone + "N: <b>метка&nbsp;E&nbsp;N&nbsp;h</b> (метры; E — восток, N — север; h эллипсоидальная WGS84). Пересчёт сразу в выбранную местную систему." :
+    "Точки WGS84: <b>метка&nbsp;lon&nbsp;lat&nbsp;H</b> (градусы, H эллипсоидальная).") + sep;
+  $("in").placeholder = utm ? "P1 500000.000 5960000.000 210.0\nP2 500200.000 5960300.000 209.9" : "P1 29.5133 51.7971 210.0\nP2 29.5150 51.8000 209.9";
+}
+$("infmt").onchange = saveInFmt;
+$("inzone").onchange = saveInFmt;
+if ($("infmt").value === "utm" || /^\d+$/.test($("inzone").value)) showInFmt();
 try { const o = localStorage.getItem("msk_ord"); if (o) $("ord").value = o; } catch (e) {}
 $("ord").onchange = e => { try { localStorage.setItem("msk_ord", e.target.value); } catch (er) {} if ($("out").value) convert(); };
 $("dlgcopy").onclick = e => copy($("dlgtext").value, e.target);
